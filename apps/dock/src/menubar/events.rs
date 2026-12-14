@@ -207,7 +207,9 @@ impl MenuBar {
     }
 
     pub fn tray_context(&self, x: f32, y: f32) {
-        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+        if y < 0.0
+            || y >= (self.widgets.bar_height as f32) * self.look.as_ref().map_or(1.0, |look| look.scale)
+        {
             return;
         }
         if let Some((_, _, Action::TrayIcon(id))) = self
@@ -516,7 +518,9 @@ impl MenuBar {
     /// The part of the island under a right click at `x`, `y` on the bar, and
     /// where its menu hangs: centred under that part, below the bar.
     pub fn island_section_at(&self, x: f32, y: f32) -> Option<(IslandSection, POINT)> {
-        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+        if y < 0.0
+            || y >= (self.widgets.bar_height as f32) * self.look.as_ref().map_or(1.0, |look| look.scale)
+        {
             return None;
         }
         self.island_hits.iter().find_map(|hit| {
@@ -622,7 +626,7 @@ impl MenuBar {
                 && self
                     .active_display
                     .is_some_and(|display| display != monitor.screen),
-            clock: super::clock::text(),
+            clock: super::clock::text(self.widgets.show_date),
             input,
             battery: system::battery(),
             status: self.status,

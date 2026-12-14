@@ -44,7 +44,7 @@ pub(super) fn run_outside(outside: Outside) {
     };
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
-        Outside::OpenStart => launcher::open_start_menu(),
+        Outside::OpenStart => crate::search_worker::open_start(),
         Outside::Activate(windows) => launcher::activate(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),
         Outside::Reveal(path) => submit(ShellAction::Reveal { path }),

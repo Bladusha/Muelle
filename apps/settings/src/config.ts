@@ -34,12 +34,14 @@ export type MascotCharacter =
   | "santa";
 export type DockPosition = "left" | "bottom" | "right";
 export type DockApps = "all" | "display";
+export type DockDisplayContent = "default" | "all" | "pinnedAndDisplay" | "onlyDisplayApps";
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
 export type DockHidingMode = "visible" | "automatic" | "intelligent";
 /** The Dock's icons as they are, or each on the same tile (`iconTiles`). */
 export type IconStyle = "original" | "tiles";
+export type StartIconStyle = "windows11" | "muelle";
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -118,6 +120,8 @@ export const SEARCH_LIMITS = {
 
 /** Mirrors `muelle_config::MenuBarIcon`. */
 export type MenuBarIcon = "ring" | "windows" | "macos" | "custom";
+export type MenuBarInk = "auto" | "light" | "dark";
+export type WinKeyMode = "customStart" | "search" | "windows";
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
@@ -134,9 +138,20 @@ export interface Config {
   dockPosition: DockPosition;
   /** Optional per-display dock edge overrides when `dockAllDisplays` is on. */
   dockPositionByDisplay?: Record<string, DockPosition>;
+  dockIconSizeByDisplay?: Record<string, number>;
+  dockMagnifiedSizeByDisplay?: Record<string, number>;
+  dockContentByDisplay?: Record<string, DockDisplayContent>;
+  dockWaveBackground?: boolean;
+  dockWaveStrength?: number;
+  dockWaveSpread?: number;
+  dockMagnifyRange?: number;
   dockMonitor: string | null;
   /** Show simultaneous Docks on every connected display at the same time. */
   dockAllDisplays?: boolean;
+  dockDisabledDisplays?: string[];
+  menuBarDisabledDisplays?: string[];
+  winKeyMode?: WinKeyMode;
+  winMenuMonitor?: SearchMonitor;
   dockApps?: DockApps;
   dockEdgeGap: number;
   /** Space between the dock and maximized windows; 0 lets them touch. */
@@ -149,6 +164,8 @@ export interface Config {
   iconTileColors?: Record<string, string>;
   dockAutoHideSpeed: DockAutoHideSpeed;
   showStart: boolean;
+  startIconStyle?: StartIconStyle;
+  showLabels?: boolean;
   showTrash: boolean;
   showDownloads: boolean;
   pinExplorer: boolean;
@@ -242,6 +259,29 @@ export interface Config {
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;
   menuBarIconFile?: string | null;
+  menuBarBlur?: number;
+  menuBarOpacity?: number | null;
+  menuBarCustomColor?: string | null;
+  menuBarInk?: MenuBarInk;
+  menuBarBorder?: boolean;
+  menuBarHeight?: number;
+  menuBarFontSize?: number;
+  menuBarSideMargin?: number;
+  menuBarItemGap?: number;
+  menuBarShowAppName?: boolean;
+  menuBarShowClock?: boolean;
+  menuBarShowDate?: boolean;
+  menuBarShowControlCenter?: boolean;
+  menuBarShowSearch?: boolean;
+  menuBarShowBluetooth?: boolean;
+  menuBarShowNetwork?: boolean;
+  menuBarShowVolume?: boolean;
+  menuBarShowBattery?: boolean;
+  menuBarShowInput?: boolean;
+  menuBarShowTray?: boolean;
+  menuBarShowHiddenIcons?: boolean;
+  menuBarShowTaskView?: boolean;
+  menuBarShowWidgets?: boolean;
 }
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;

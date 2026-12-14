@@ -28,6 +28,8 @@ pub const REBUILD_INDEX: u32 = WM_APP + 22;
 pub const CLEAR_HISTORY: u32 = WM_APP + 23;
 /// Replies with the shortcut in effect, as `encode_hotkey`.
 pub const STATUS: u32 = WM_APP + 24;
+/// Open or toggle the custom Win/Start menu.
+pub const SHOW_START: u32 = WM_APP + 25;
 
 /// The running search process's window, if any.
 fn window() -> Option<HWND> {
@@ -50,6 +52,16 @@ fn post(message: u32) -> bool {
 /// Opens the search window. `false` if search is not running.
 #[must_use]
 pub fn show() -> bool {
+    show_message(SHOW)
+}
+
+/// Opens or toggles the custom Win/Start menu. `false` if worker is not running.
+#[must_use]
+pub fn show_start() -> bool {
+    show_message(SHOW_START)
+}
+
+fn show_message(message: u32) -> bool {
     let Some(window) = window() else {
         return false;
     };
@@ -60,7 +72,7 @@ pub fn show() -> bool {
         GetWindowThreadProcessId(window, Some(&mut process));
         let _ = AllowSetForegroundWindow(process);
     }
-    post(SHOW)
+    post(message)
 }
 
 /// Asks the search process to apply the saved settings, without waiting.

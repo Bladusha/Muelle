@@ -39,7 +39,8 @@ mod mascot_tests;
 
 use anyhow::Result;
 use muelle_config::{
-    IslandPosition, IslandStyle, Language, MenuBarIcon, PlayerStyle, UsageGauge, UsageGrouping,
+    IslandPosition, IslandStyle, Language, MenuBarIcon, MenuBarInk, PlayerStyle, UsageGauge,
+    UsageGrouping,
 };
 use muelle_shell::{
     accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
@@ -291,6 +292,29 @@ pub struct MenuBarWidgets {
     /// Claude Code notices under the island.
     pub claude_notices: bool,
     pub island_merged: bool,
+    pub blur: u8,
+    pub opacity: Option<u8>,
+    pub custom_color: Option<[u8; 3]>,
+    pub ink: MenuBarInk,
+    pub border: bool,
+    pub bar_height: u32,
+    pub font_size: u32,
+    pub side_margin: u32,
+    pub item_gap: u32,
+    pub show_app_name: bool,
+    pub show_clock: bool,
+    pub show_date: bool,
+    pub show_control_center: bool,
+    pub show_search: bool,
+    pub show_bluetooth: bool,
+    pub show_network: bool,
+    pub show_volume: bool,
+    pub show_battery: bool,
+    pub show_input: bool,
+    pub show_tray: bool,
+    pub show_hidden_icons: bool,
+    pub show_task_view: bool,
+    pub show_widgets: bool,
 }
 
 impl Default for MenuBarWidgets {
@@ -315,6 +339,29 @@ impl Default for MenuBarWidgets {
             player_style: PlayerStyle::Classic,
             claude_notices: false,
             island_merged: false,
+            blur: 100,
+            opacity: None,
+            custom_color: None,
+            ink: MenuBarInk::Auto,
+            border: false,
+            bar_height: 28,
+            font_size: 13,
+            side_margin: 14,
+            item_gap: 16,
+            show_app_name: true,
+            show_clock: true,
+            show_date: true,
+            show_control_center: true,
+            show_search: true,
+            show_bluetooth: true,
+            show_network: true,
+            show_volume: true,
+            show_battery: true,
+            show_input: true,
+            show_tray: true,
+            show_hidden_icons: true,
+            show_task_view: true,
+            show_widgets: true,
         }
     }
 }
@@ -469,7 +516,7 @@ impl Look {
         let natural = self.panel_content_height();
         if self.panel == Some(Island::Usage) {
             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
-                - HEIGHT
+                - self.widgets.bar_height as f32
                 - PANEL_GAP
                 - PANEL_SHADOW_MARGIN;
             natural.min(available.max(0.0))

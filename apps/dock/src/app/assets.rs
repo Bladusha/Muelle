@@ -25,11 +25,12 @@ impl App {
         let tiles = self.icon_tiles();
         // Names kept while their icons are drawn again on other tiles.
         let mut kept = std::collections::HashMap::new();
-        if self.assets_for != Some((scale, look, wanted, edge)) {
+        let start_style = self.config.start_icon_style;
+        if self.assets_for != Some((scale, look, wanted, edge, start_style)) {
             self.assets.clear();
             self.remove_label = None;
             self.placeholder = None;
-            self.assets_for = Some((scale, look, wanted, edge));
+            self.assets_for = Some((scale, look, wanted, edge, start_style));
             self.tiles_for = tiles;
         } else if self.tiles_for != tiles {
             // Only the icons whose tile changed: one color chosen redraws one
@@ -60,8 +61,7 @@ impl App {
         if self.placeholder.is_none() {
             self.placeholder = self.gfx.placeholder_brush(wanted, light).ok();
         }
-        let all_entries = (self.config.dock_all_displays
-            && self.config.dock_apps == muelle_config::DockApps::Display)
+        let all_entries = (self.config.dock_all_displays && self.tracks_display_apps())
             .then(|| self.current_entries());
         let entries = all_entries.as_deref().unwrap_or(&self.entries);
         for entry in entries {
@@ -163,7 +163,10 @@ impl App {
                 } else {
                     0.08
                 };
-                let icon = self.gfx.start_brush(wanted, inset).ok();
+                let icon = self
+                    .gfx
+                    .start_brush(wanted, inset, self.config.start_icon_style)
+                    .ok();
                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
                     let label_text = text().start.to_owned();
                     (

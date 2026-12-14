@@ -2,7 +2,7 @@
 //! bubbles) on it.
 
 use anyhow::Result;
-use muelle_config::{IslandPosition, IslandStyle, MenuBarIcon, PlayerStyle, UsageGauge};
+use muelle_config::{IslandPosition, IslandStyle, MenuBarIcon, MenuBarInk, PlayerStyle, UsageGauge};
 use muelle_shell::{accessories::Kind as AccessoryKind, status::Network, system};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,15 +56,15 @@ impl MenuBar {
     fn menu_icon(
         &self,
         gfx: &Gfx,
-        look: &Look,
+        ink_is_dark: bool,
         shown: MenuBarIcon,
         side: f32,
         open: bool,
         moves: bool,
+        scale: f32,
     ) -> Result<ContainerVisual> {
         let c = &gfx.compositor;
-        let scale = look.scale;
-        let ink = if look.light {
+        let ink = if ink_is_dark {
             rgba(0, 0, 0, 220)
         } else {
             rgba(255, 255, 255, 240)
@@ -104,7 +104,7 @@ impl MenuBar {
             }
             MenuBarIcon::Macos => {
                 let brush =
-                    gfx.macos_icon_brush(side, if look.light { Ink::Dark } else { Ink::Light })?;
+                    gfx.macos_icon_brush(side, if ink_is_dark { Ink::Dark } else { Ink::Light })?;
                 add_visual(c, &parts, &brush.cast()?, 0.0, 0.0, side, side)?;
             }
             MenuBarIcon::Custom => {
@@ -157,14 +157,23 @@ impl MenuBar {
         let scale = look.scale;
         let px = |logical: f32| (logical * scale).round();
         let screen = look.screen;
-        let (width, height) = ((screen.right - screen.left) as f32, px(HEIGHT));
+        let bar_height = look.widgets.bar_height.clamp(22, 44) as f32;
+        let side_margin = look.widgets.side_margin.clamp(4, 32) as f32;
+        let item_gap = look.widgets.item_gap.clamp(6, 28) as f32;
+        let font_size = look.widgets.font_size.clamp(10, 18) as f32;
+        let (width, height) = ((screen.right - screen.left) as f32, px(bar_height));
         let panel_bottom = height + px(PANEL_GAP) + px(look.panel_height());
         let visual_height = if look.panel.is_some() {
             panel_bottom + px(PANEL_SHADOW_MARGIN)
         } else {
             height
         };
-        let ink = if look.light { Ink::Dark } else { Ink::Light };
+        let ink = match look.widgets.ink {
+            MenuBarInk::Light => Ink::Light,
+            MenuBarInk::Dark => Ink::Dark,
+            MenuBarInk::Auto => if look.light { Ink::Dark } else { Ink::Light },
+        };
+        let dark_ink = matches!(ink, Ink::Dark);
 
         let root = c.CreateContainerVisual()?;
         root.SetSize(Vector2 {
@@ -172,25 +181,73 @@ impl MenuBar {
             Y: visual_height,
         })?;
         let layers = root.Children()?;
-        // Without transparency the bar is solid, as macOS draws it with
-        // "Reduce transparency".
-        let theme = Theme::for_bar(appearance::Look {
+        let base_theme = Theme::for_bar(appearance::Look {
             material: look.material,
             light: look.light,
             glass: look.glass,
         });
-        let fills = look
-            .tint
-            .map_or(theme, |color| theme.tinted(color))
-            .fills(gfx)?;
-        for brush in &fills {
+        if look.widgets.blur > 0 && base_theme.has_backdrop() && look.tint.is_none() {
             let fill = c.CreateSpriteVisual()?;
             fill.SetSize(Vector2 {
                 X: width,
                 Y: height,
             })?;
-            fill.SetBrush(brush)?;
+            fill.SetBrush(&c.CreateHostBackdropBrush()?)?;
+            fill.SetOpacity(f32::from(look.widgets.blur) / 100.0)?;
             layers.InsertAtTop(&fill)?;
+        }
+        let base_tint = base_theme.tint_color();
+        let [r, g, b] = look
+            .widgets
+            .custom_color
+            .or(look.tint)
+            .unwrap_or([base_tint.R, base_tint.G, base_tint.B]);
+        let alpha = look.widgets.opacity.map_or_else(
+            || if look.tint.is_some() { 255 } else { base_tint.A },
+            |pct| ((u16::from(pct.min(100)) * 255 + 50) / 100) as u8,
+        );
+        if alpha > 0 {
+            let fill = c.CreateSpriteVisual()?;
+            fill.SetSize(Vector2 {
+                X: width,
+                Y: height,
+            })?;
+            fill.SetBrush(&c.CreateColorBrushWithColor(rgba(r, g, b, alpha))?)?;
+            layers.InsertAtTop(&fill)?;
+        }
+        if look.widgets.blur > 0
+            && look.widgets.custom_color.is_none()
+            && look.widgets.opacity != Some(0)
+            && look.tint.is_none()
+            && let Some(coating) = base_theme.lens_coating(gfx)?
+        {
+            let fill = c.CreateSpriteVisual()?;
+            fill.SetSize(Vector2 {
+                X: width,
+                Y: height,
+            })?;
+            fill.SetBrush(&coating)?;
+            layers.InsertAtTop(&fill)?;
+        }
+        if look.widgets.border {
+            let border_h = scale.max(1.0);
+            let border = c.CreateSpriteVisual()?;
+            border.SetSize(Vector2 {
+                X: width,
+                Y: border_h,
+            })?;
+            border.SetOffset(Vector3 {
+                X: 0.0,
+                Y: height - border_h,
+                Z: 0.0,
+            })?;
+            let border_color = if dark_ink {
+                rgba(0, 0, 0, 36)
+            } else {
+                rgba(255, 255, 255, 42)
+            };
+            border.SetBrush(&c.CreateColorBrushWithColor(border_color)?)?;
+            layers.InsertAtTop(&border)?;
         }
 
         // `lift` raises an item above the middle of the bar.
@@ -216,9 +273,9 @@ impl MenuBar {
 
         self.zones.clear();
         let mut left_end = px(if look.widgets.circle {
-            ICON_MARGIN
+            side_margin.max(10.0)
         } else {
-            SIDE_MARGIN
+            side_margin
         });
         let slop = px(HIT_SLOP);
         // The right edge of the icon, while it shows.
@@ -252,21 +309,21 @@ impl MenuBar {
                 .is_some_and(|old| old.held == Some(Action::SystemMenu));
             let moves = open != was_open && system::animations_enabled();
             let top = ((height - side) / 2.0).round();
-            let icon = self.menu_icon(gfx, look, shown, side, open, moves)?;
+            let icon = self.menu_icon(gfx, dark_ink, shown, side, open, moves, scale)?;
             icon.SetOffset(Vector3::new(left_end, top, 0.0))?;
             layers.InsertAtTop(&icon)?;
             self.icon_center = Some((left_end + side / 2.0, top + side / 2.0));
             left_end += side;
             icon_end = Some(left_end);
-            if !look.app_name.is_empty() {
+            if look.widgets.show_app_name && !look.app_name.is_empty() {
                 left_end += px(CIRCLE_GAP);
             }
         }
-        if !look.app_name.is_empty() {
+        if look.widgets.show_app_name && !look.app_name.is_empty() {
             let name = gfx.text_brush_fitted(
                 &look.app_name,
                 scale,
-                13.0,
+                font_size,
                 true,
                 ink,
                 px(220.0).min(width * 0.22),
@@ -293,7 +350,7 @@ impl MenuBar {
                 self.monitor_widths.1[column] = self.monitor_widths.1[column].max(widest);
             }
             let widths = self.monitor_widths.1;
-            let zone_left = left_end + px(ITEM_GAP);
+            let zone_left = left_end + px(item_gap);
             let mut left = zone_left;
             for column in 0..2 {
                 for (row, brush) in brushes[column * 2..column * 2 + 2].iter().enumerate() {
@@ -322,11 +379,11 @@ impl MenuBar {
             }
             self.zones
                 .push((zone_left - slop, left + slop, Action::SystemMonitor));
-            left_end = left + px(ITEM_GAP);
+            left_end = left + px(item_gap);
         }
 
         // Right side, from the edge inward.
-        let mut right = width - px(SIDE_MARGIN);
+        let mut right = width - px(side_margin);
         let status = look.status;
         let symbol = |layers: &[(char, f32)]| gfx.glyph_brush(layers, scale, ink);
         let mut items: Vec<(LabelBrush, Action)> = Vec::new();
@@ -337,11 +394,15 @@ impl MenuBar {
                 Action::Notifications,
             ));
         }
-        items.push((
-            gfx.text_brush(&look.clock, scale, false, ink)?,
-            Action::Clock,
-        ));
-        items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
+        if look.widgets.show_clock {
+            items.push((
+                gfx.text_brush_sized(&look.clock, scale, font_size, false, ink)?,
+                Action::Clock,
+            ));
+        }
+        if look.widgets.show_control_center {
+            items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
+        }
         // Privacy indicators, as the Windows tray shows them: something is
         // using the microphone or camera right now.
         let privacy = status.privacy;
@@ -353,32 +414,36 @@ impl MenuBar {
                 items.push((symbol(&[(glyph, 1.0)])?, action));
             }
         }
-        if status.buttons.search {
+        if look.widgets.show_search && status.buttons.search {
             items.push((symbol(&[(glyph::SEARCH, 1.0)])?, Action::Search));
         }
-        if status.bluetooth_on {
+        if look.widgets.show_bluetooth && status.bluetooth_on {
             items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
         }
         // The control center already opens all of quick settings: the network
         // icon goes straight to the list of networks (issue #55).
-        match status.network {
-            Network::Wifi { bars, has_internet } => {
-                items.push((
-                    gfx.wifi_brush(bars, has_internet, scale, ink)?,
-                    Action::Network,
-                ));
-            }
-            Network::Ethernet => {
-                items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
-            }
-            Network::Offline => {
-                items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
-            }
-            Network::Airplane => {
-                items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
+        if look.widgets.show_network {
+            match status.network {
+                Network::Wifi { bars, has_internet } => {
+                    items.push((
+                        gfx.wifi_brush(bars, has_internet, scale, ink)?,
+                        Action::Network,
+                    ));
+                }
+                Network::Ethernet => {
+                    items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
+                }
+                Network::Offline => {
+                    items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
+                }
+                Network::Airplane => {
+                    items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
+                }
             }
         }
-        if let Some(volume) = status.volume {
+        if look.widgets.show_volume
+            && let Some(volume) = status.volume
+        {
             let speaker = if volume.muted {
                 glyph::MUTE
             } else {
@@ -387,11 +452,19 @@ impl MenuBar {
             items.push((symbol(&[(speaker, 1.0)])?, Action::Sound));
         }
         let mut battery_label = None;
-        if let Some(battery) = look.battery {
+        if look.widgets.show_battery
+            && let Some(battery) = look.battery
+        {
             if status.battery_percentage {
                 battery_label = Some((
                     items.len(),
-                    gfx.text_brush(&format!("{}%", battery.percent), scale, false, ink)?,
+                    gfx.text_brush_sized(
+                        &format!("{}%", battery.percent),
+                        scale,
+                        font_size,
+                        false,
+                        ink,
+                    )?,
                 ));
             }
             items.push((
@@ -411,30 +484,36 @@ impl MenuBar {
             };
             items.push((symbol(&[(icon, 1.0)])?, Action::AccessoryIndicator));
         }
-        if let Some(language) = &look.input {
+        if look.widgets.show_input
+            && let Some(language) = &look.input
+        {
             items.push((
                 gfx.input_brush(language, scale, ink)?,
                 Action::InputLanguage,
             ));
         }
-        for icon in look.tray.icons().iter().rev() {
-            let side = px(16.0);
-            items.push((
-                LabelBrush {
-                    brush: gfx.icon_brush(&icon.image, side as u32)?,
-                    width: side,
-                    height: side,
-                },
-                Action::TrayIcon(icon.id),
-            ));
+        if look.widgets.show_tray {
+            for icon in look.tray.icons().iter().rev() {
+                let side = px(16.0);
+                items.push((
+                    LabelBrush {
+                        brush: gfx.icon_brush(&icon.image, side as u32)?,
+                        width: side,
+                        height: side,
+                    },
+                    Action::TrayIcon(icon.id),
+                ));
+            }
         }
         // The notification area (antivirus, OneDrive, apps in the background)
         // lives only in the hidden taskbar; this arrow opens its flyout.
-        items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
-        if status.buttons.task_view {
+        if look.widgets.show_hidden_icons {
+            items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
+        }
+        if look.widgets.show_task_view && status.buttons.task_view {
             items.push((symbol(&[(glyph::TASK_VIEW, 1.0)])?, Action::TaskView));
         }
-        if status.buttons.widgets {
+        if look.widgets.show_widgets && status.buttons.widgets {
             items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
         }
         let mut speaker = None;
@@ -459,7 +538,7 @@ impl MenuBar {
             if *action != Action::AccessoryIndicator {
                 self.zones.push((left - slop, zone_right + slop, *action));
             }
-            right = left - px(ITEM_GAP);
+            right = left - px(item_gap);
         }
 
         // From the screen's edge, as macOS's Apple menu, so a flick of the

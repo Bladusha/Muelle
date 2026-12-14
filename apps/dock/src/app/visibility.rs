@@ -171,18 +171,89 @@ impl App {
         dock_edge(self.config.dock_position)
     }
 
+    pub(super) fn display_id_of(&self, screen: RECT) -> Option<&str> {
+        self.display_ids
+            .iter()
+            .find(|(rect, _)| *rect == screen)
+            .map(|(_, id)| id.as_str())
+    }
+
     /// The effective screen edge for `screen`, honoring per-display overrides
     /// when `dockAllDisplays` is enabled (issue #194).
     pub(super) fn position_on(&self, screen: RECT) -> DockEdge {
         if !self.config.dock_all_displays || self.config.dock_position_by_display.is_empty() {
             return self.position();
         }
-        let id = self
-            .display_ids
-            .iter()
-            .find(|(rect, _)| *rect == screen)
-            .map(|(_, id)| id.as_str());
-        dock_edge(self.config.dock_position_for(id))
+        dock_edge(self.config.dock_position_for(self.display_id_of(screen)))
+    }
+
+    pub(super) fn icon_size_on(&self, screen: RECT) -> u32 {
+        self.display_id_of(screen)
+            .and_then(|id| {
+                self.config
+                    .dock_icon_size_by_display
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
+                    .map(|(_, &v)| v)
+            })
+            .map_or(self.config.icon_size, |v| v.clamp(24, 96))
+    }
+
+    pub(super) fn magnified_size_on(&self, screen: RECT) -> u32 {
+        self.display_id_of(screen)
+            .and_then(|id| {
+                self.config
+                    .dock_magnified_size_by_display
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
+                    .map(|(_, &v)| v)
+            })
+            .map_or(self.config.magnified_size, |v| v.clamp(32, 128))
+    }
+
+    pub(super) fn max_scale_on(&self, screen: RECT) -> f32 {
+        if !self.config.magnification {
+            return 1.0;
+        }
+        let base = self.icon_size_on(screen).max(1) as f32;
+        let magnified = self.magnified_size_on(screen) as f32;
+        (magnified / base).max(1.0)
+    }
+
+    pub(super) fn display_content_on(&self, screen: RECT) -> muelle_config::DockDisplayContent {
+        use muelle_config::{DockApps, DockDisplayContent};
+        let chosen = self
+            .display_id_of(screen)
+            .and_then(|id| {
+                self.config
+                    .dock_content_by_display
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
+                    .map(|(_, &v)| v)
+            })
+            .unwrap_or(DockDisplayContent::Default);
+        match chosen {
+            DockDisplayContent::Default => {
+                if self.config.dock_apps == DockApps::Display {
+                    DockDisplayContent::PinnedAndDisplay
+                } else {
+                    DockDisplayContent::All
+                }
+            }
+            other => other,
+        }
+    }
+
+    pub(super) fn magnify_range_icons(&self) -> f32 {
+        self.config.dock_magnify_range.clamp(15, 60) as f32 / 10.0
+    }
+
+    pub(super) fn wave_config(&self) -> crate::scene::WaveConfig {
+        crate::scene::WaveConfig {
+            enabled: self.config.dock_wave_background,
+            strength: self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0,
+            spread: self.config.dock_wave_spread.clamp(50, 180) as f32 / 100.0,
+        }
     }
 
     pub(super) fn refresh_display_ids(&mut self) {
@@ -206,18 +277,34 @@ impl App {
         if !self.config.menu_bar || self.config.menu_bar_auto_hide {
             return 0;
         }
-        // With a copy of the bar on every display, each display has one.
+        // With a copy of the bar on every display, each display has one unless disabled.
         let display = if self.config.menu_bar_all_displays {
-            monitor_at(POINT {
-                x: screen.left + (screen.right - screen.left) / 2,
-                y: screen.top + (screen.bottom - screen.top) / 2,
-            })
+            let disabled = self
+                .display_ids
+                .iter()
+                .find(|(rect, _)| *rect == screen)
+                .is_some_and(|(_, id)| {
+                    self.config
+                        .menu_bar_disabled_displays
+                        .iter()
+                        .any(|disabled_id| disabled_id == id)
+                });
+            if disabled {
+                None
+            } else {
+                monitor_at(POINT {
+                    x: screen.left + (screen.right - screen.left) / 2,
+                    y: screen.top + (screen.bottom - screen.top) / 2,
+                })
+            }
         } else {
             primary_monitor()
         };
         display
             .filter(|display| display.screen == screen)
-            .map_or(0, |display| MenuBar::strip_height(display.scale))
+            .map_or(0, |display| {
+                MenuBar::strip_height_for(self.config.menu_bar_height, display.scale)
+            })
     }
 
     pub(super) fn dock_monitor(&self) -> Option<Monitor> {

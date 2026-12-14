@@ -231,3 +231,59 @@ fn native_window_display_changes_are_coalesced_and_minimized_windows_keep_their_
     );
     Ok(())
 }
+
+#[test]
+fn only_display_apps_filters_to_local_running_apps_and_windows_only() {
+    let mut start = app(super::super::START_ID, false);
+    start.role = Role::Start;
+    let mut trash = app("trash", false);
+    trash.role = Role::Trash;
+    let mut group = app("group", true);
+    group.role = Role::Group;
+    group.members = vec!["local".into(), "remote".into()];
+    let divider = Entry {
+        kind: ItemKind::Separator,
+        id: None,
+        role: Role::Folder,
+        running: false,
+        members: Vec::new(),
+    };
+    let mut min_local = app(&super::super::window_id(11), false);
+    min_local.role = Role::Window;
+    let mut min_remote = app(&super::super::window_id(22), false);
+    min_remote.role = Role::Window;
+
+    let entries = vec![
+        start,
+        app("pinned-idle", false),
+        app("pinned-local", true),
+        group,
+        divider.clone(),
+        app("remote-only", true),
+        app("local-unpinned", true),
+        divider,
+        min_local,
+        min_remote,
+        trash,
+    ];
+
+    let empty = filter_only_display_apps(entries.clone(), &HashSet::new(), |_| false);
+    assert!(empty.is_empty());
+
+    let local = HashSet::from(["pinned-local", "local-unpinned", "local"]);
+    let filtered = filter_only_display_apps(entries, &local, |hwnd| hwnd == 11);
+    let ids: Vec<_> = filtered
+        .iter()
+        .map(|e| e.id.as_deref().unwrap_or("|"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "pinned-local",
+            "group",
+            "local-unpinned",
+            "|",
+            &super::super::window_id(11),
+        ]
+    );
+}

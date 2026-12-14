@@ -659,6 +659,7 @@ struct StageKey {
     icon_size: u32,
     density: DockDensity,
     max_scale: f32,
+    magnify_range: u32,
     indicators: bool,
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,
@@ -827,7 +828,13 @@ pub(crate) struct App {
     /// Scale, theme and icon pixel size the cached assets were drawn for.
     /// Scale, theme, icon size and dock edge the assets were drawn for
     /// (labels point at their icon, so they depend on the edge).
-    assets_for: Option<(f32, crate::appearance::Look, u32, DockEdge)>,
+    assets_for: Option<(
+        f32,
+        crate::appearance::Look,
+        u32,
+        DockEdge,
+        muelle_config::StartIconStyle,
+    )>,
     /// The tiles the assets were drawn with (`StageKey::tiles`).
     tiles_for: Option<IconTiles>,
     placeholder: Option<CompositionSurfaceBrush>,
