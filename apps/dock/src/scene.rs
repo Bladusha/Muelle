@@ -4,6 +4,8 @@
 #[cfg(test)]
 #[path = "scene/material_tests.rs"]
 mod material_tests;
+mod wave;
+pub use wave::WaveConfig;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -19,10 +21,12 @@ use windows::{
         Color,
         Composition::{
             AnimationIterationBehavior, CompositionBrush, CompositionColorSpace,
-            CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush,
-            ContainerVisual, ShapeVisual, SpriteVisual, Visual,
+            CompositionGeometricClip, CompositionPathGeometry, CompositionRoundedRectangleGeometry,
+            CompositionSpriteShape, CompositionStretch, CompositionSurfaceBrush, ContainerVisual,
+            ShapeVisual, SpriteVisual, Visual,
         },
     },
+    Win32::Graphics::Direct2D::ID2D1Factory,
     core::{Interface, h},
 };
 use windows_numerics::{Vector2, Vector3};
@@ -251,6 +255,10 @@ impl Theme {
         self.glass.has_backdrop()
     }
 
+    pub(crate) fn tint_color(&self) -> Color {
+        self.tint
+    }
+
     pub(crate) fn lens_coating(&self, gfx: &Gfx) -> Result<Option<CompositionBrush>> {
         if !self.lens {
             return Ok(None);
@@ -312,7 +320,9 @@ impl Theme {
 struct GlassSurface {
     glass: ContainerVisual,
     outline: CompositionRoundedRectangleGeometry,
+    outline_clip: CompositionGeometricClip,
     rim: ShapeVisual,
+    rim_shape: CompositionSpriteShape,
     rim_geometry: CompositionRoundedRectangleGeometry,
 }
 
@@ -322,7 +332,8 @@ impl GlassSurface {
         let glass = c.CreateContainerVisual()?;
         let outline = c.CreateRoundedRectangleGeometry()?;
         outline.SetCornerRadius(v2(radius, radius))?;
-        glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+        let outline_clip = c.CreateGeometricClipWithGeometry(&outline)?;
+        glass.SetClip(&outline_clip)?;
 
         let mut fills = theme.fills_on(gfx, edge)?;
         if theme.sheen > 0 {
@@ -369,7 +380,9 @@ impl GlassSurface {
         Ok(Self {
             glass,
             outline,
+            outline_clip,
             rim,
+            rim_shape,
             rim_geometry,
         })
     }
@@ -754,6 +767,8 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            show_labels: false,
+            wave: WaveConfig::default(),
         })?;
         // At the icon's top right, ending where an overlay would.
         let icon = state.rects[0];
@@ -840,6 +855,8 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            show_labels: false,
+            wave: WaveConfig::default(),
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0);
@@ -1049,6 +1066,8 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            show_labels: false,
+            wave: WaveConfig::default(),
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
@@ -1136,6 +1155,8 @@ mod attention_tests {
                     target: None,
                     slide: 0.0,
                     snap: false,
+                    show_labels: false,
+                    wave: WaveConfig::default(),
                 })?;
                 assert!(visual.IsVisible()?);
                 assert!(visual.Scale()?.X > 0.0);
@@ -1175,6 +1196,8 @@ pub struct Frame<'a> {
     pub slide: f32,
     /// Align to whole pixels; only at rest, where sharpness matters.
     pub snap: bool,
+    pub show_labels: bool,
+    pub wave: WaveConfig,
 }
 
 struct Label {
@@ -1200,14 +1223,26 @@ impl Label {
 pub struct Scene {
     pub root: ContainerVisual,
     frame: DockFrame,
+    d2d_factory: ID2D1Factory,
     height: f32,
+    radius: f32,
+    rest_top: f32,
+    rest_icon: f32,
     stroke: f32,
     label_gap: f32,
     indicator_size: f32,
     indicator_y: f32,
-    frames: [Visual; 3],
+    shadow_host: Visual,
+    glass_visual: ContainerVisual,
+    rim_visual: ShapeVisual,
     outline: CompositionRoundedRectangleGeometry,
+    outline_clip: CompositionGeometricClip,
+    rim_shape: CompositionSpriteShape,
     rim_geometry: CompositionRoundedRectangleGeometry,
+    wave_clip_geometry: CompositionPathGeometry,
+    wave_clip: CompositionGeometricClip,
+    wave_rim_geometry: CompositionPathGeometry,
+    using_wave: Cell<bool>,
     content: ContainerVisual,
     /// Frame drawn around the icon a dragged app would join.
     merge: ShapeVisual,
@@ -1283,11 +1318,24 @@ impl Scene {
         let GlassSurface {
             glass,
             outline,
+            outline_clip,
             rim,
+            rim_shape,
             rim_geometry,
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
+        let d2d_factory = gfx.d2d_factory()?;
+        let wave_clip_geometry = c.CreatePathGeometry()?;
+        let wave_clip = c.CreateGeometricClipWithGeometry(&wave_clip_geometry)?;
+        let wave_rim_geometry = c.CreatePathGeometry()?;
+        let (rest_top, rest_icon) = layout
+            .slots
+            .iter()
+            .find(|slot| slot.kind == ItemKind::Icon)
+            .map_or((layout.height * 0.14, layout.height * 0.72), |slot| {
+                (slot.rect.y, slot.rect.height)
+            });
 
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
@@ -1363,14 +1411,26 @@ impl Scene {
         Ok(Self {
             root,
             frame,
+            d2d_factory,
             height: layout.height,
+            radius,
+            rest_top,
+            rest_icon,
             stroke,
             label_gap: 8.0 * scale,
             indicator_size,
             indicator_y: indicator_y(layout.height, scale),
-            frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
+            shadow_host: shadow_host.cast()?,
+            glass_visual: glass,
+            rim_visual: rim,
             outline,
+            outline_clip,
+            rim_shape,
             rim_geometry,
+            wave_clip_geometry,
+            wave_clip,
+            wave_rim_geometry,
+            using_wave: Cell::new(false),
             content,
             merge,
             merge_geometry,
@@ -1549,6 +1609,8 @@ impl Scene {
             target,
             slide,
             snap,
+            show_labels,
+            wave,
         } = *frame;
         let fit = |value: f32| if snap { value.round() } else { value };
         let place = |rect: Rect| self.frame.rect(rect);
@@ -1562,21 +1624,85 @@ impl Scene {
             ))
         }))?;
 
-        let plate = place(Rect {
+        let base_plate = place(Rect {
             x: fit(state.left),
             y: 0.0,
             width: fit(state.right - state.left),
             height: self.height,
         });
-        let size = v2(plate.width, plate.height);
-        let offset = v3(plate.x, plate.y);
-        for frame in &self.frames {
-            frame.SetSize(size)?;
-            frame.SetOffset(offset)?;
+        let base_size = v2(base_plate.width, base_plate.height);
+        let base_offset = v3(base_plate.x, base_plate.y);
+        self.shadow_host.SetSize(base_size)?;
+        self.shadow_host.SetOffset(base_offset)?;
+
+        let profile = wave::compute_profile(
+            state,
+            self.height,
+            self.radius,
+            self.rest_top,
+            self.rest_icon,
+            wave,
+        );
+        if let Some(profile) = profile.filter(|p| p.top_ext > 0.25) {
+            let top_ext = profile.top_ext.ceil() + 1.0;
+            let plate = place(Rect {
+                x: fit(state.left),
+                y: -top_ext,
+                width: fit(state.right - state.left),
+                height: self.height + top_ext,
+            });
+            let size = v2(plate.width, plate.height);
+            let offset = v3(plate.x, plate.y);
+            self.glass_visual.SetSize(size)?;
+            self.glass_visual.SetOffset(offset)?;
+            self.rim_visual.SetSize(size)?;
+            self.rim_visual.SetOffset(offset)?;
+
+            let clip_d2d = wave::build_d2d_wave_geometry(
+                &self.d2d_factory,
+                &self.frame,
+                plate,
+                state.left,
+                state.right,
+                self.height,
+                self.radius,
+                &profile,
+                0.0,
+            )?;
+            let rim_d2d = wave::build_d2d_wave_geometry(
+                &self.d2d_factory,
+                &self.frame,
+                plate,
+                state.left,
+                state.right,
+                self.height,
+                self.radius,
+                &profile,
+                self.stroke / 2.0,
+            )?;
+            self.wave_clip_geometry
+                .SetPath(&wave::to_composition_path(clip_d2d)?)?;
+            self.wave_rim_geometry
+                .SetPath(&wave::to_composition_path(rim_d2d)?)?;
+            if !self.using_wave.get() {
+                self.glass_visual.SetClip(&self.wave_clip)?;
+                self.rim_shape.SetGeometry(&self.wave_rim_geometry)?;
+                self.using_wave.set(true);
+            }
+        } else {
+            self.glass_visual.SetSize(base_size)?;
+            self.glass_visual.SetOffset(base_offset)?;
+            self.rim_visual.SetSize(base_size)?;
+            self.rim_visual.SetOffset(base_offset)?;
+            if self.using_wave.get() {
+                self.glass_visual.SetClip(&self.outline_clip)?;
+                self.rim_shape.SetGeometry(&self.rim_geometry)?;
+                self.using_wave.set(false);
+            }
+            self.outline.SetSize(base_size)?;
+            self.rim_geometry
+                .SetSize(v2(base_size.X - self.stroke, base_size.Y - self.stroke))?;
         }
-        self.outline.SetSize(size)?;
-        self.rim_geometry
-            .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
 
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {
@@ -1707,7 +1833,7 @@ impl Scene {
                 indicator.SetOffset(v3(fit(dot.x), fit(dot.y)))?;
             }
             if let Some(Some(label)) = self.labels.get(index) {
-                let shown = hovered == Some(index) && drag.is_none();
+                let shown = show_labels && hovered == Some(index) && drag.is_none();
                 label.visual.SetIsVisible(shown)?;
                 if shown {
                     self.place_label(

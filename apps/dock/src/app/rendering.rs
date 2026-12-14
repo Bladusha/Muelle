@@ -213,16 +213,17 @@ impl App {
         let monitor = self
             .dock_monitor()
             .context("no se pudo consultar el monitor del dock")?;
-        if self.config.dock_all_displays
-            && !self.config.dock_position_by_display.is_empty()
-            && !self
-                .display_ids
-                .iter()
-                .any(|(rect, _)| *rect == monitor.screen)
+        if !self
+            .display_ids
+            .iter()
+            .any(|(rect, _)| *rect == monitor.screen)
         {
             self.refresh_display_ids();
         }
         let edge = self.position_on(monitor.screen);
+        let icon_size = self.icon_size_on(monitor.screen);
+        let max_scale = self.max_scale_on(monitor.screen);
+        let magnify_range = self.config.dock_magnify_range.clamp(15, 60);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -234,15 +235,32 @@ impl App {
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
-            icon_size: self.config.icon_size,
+            icon_size,
             density: self.config.dock_density,
-            max_scale: self.config.max_scale(),
+            max_scale,
+            magnify_range,
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
             weather_compact: self.config.weather_compact,
             tiles: self.icon_tiles(),
             entries: self.entries_on_display(monitor.screen),
         };
+        if key.entries.is_empty() && key.widgets.is_empty() {
+            self.entries.clear();
+            self.stage = None;
+            let _ = place(self.visual, &RECT::default(), false);
+            let _ = place(self.input, &RECT::default(), false);
+            if let Some(appbar) = &mut self.appbar {
+                let side = match edge {
+                    DockEdge::Bottom => Edge::Bottom,
+                    DockEdge::Left => Edge::Left,
+                    DockEdge::Right => Edge::Right,
+                };
+                appbar.reserve(side, monitor.screen, 0);
+            }
+            self.sync_dock_mirrors(monitor.screen)?;
+            return Ok(());
+        }
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
             self.sync_dock_mirrors(monitor.screen)?;
             return Ok(());
@@ -314,9 +332,10 @@ impl App {
         // half its growth past each end, which would put the first icon
         // under the menu bar and the last off screen: room is kept for it.
         // It scales with the icons, so one ratio fits both exactly.
+        let range_icons = self.magnify_range_icons();
         let spread = if edge.is_vertical() {
             Magnifier {
-                range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+                range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
             }
             .max_growth()
@@ -338,15 +357,19 @@ impl App {
         dock.height = dock.height.round();
 
         self.entries = key.entries.clone();
-        self.prepare_assets(
-            (metrics.icon * max_scale).round().max(1.0) as u32,
-            scale,
-            key.look,
-            edge,
-        );
+        let max_wanted = self
+            .config
+            .dock_magnified_size_by_display
+            .values()
+            .copied()
+            .fold((metrics.icon * max_scale).round(), |acc, size| {
+                acc.max((size.clamp(32, 128) as f32 * scale).round())
+            })
+            .max(1.0) as u32;
+        self.prepare_assets(max_wanted, scale, key.look, edge);
 
         let magnifier = Magnifier {
-            range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+            range: range_icons * (metrics.icon + metrics.gap),
             max_scale,
         };
 
@@ -418,7 +441,14 @@ impl App {
         } else {
             px(LABEL_ROOM)
         };
-        let (room_x, room_top) = (room + side_growth, rise + label_room);
+        let wave_extra = if self.config.dock_wave_background {
+            let factor =
+                (self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0 - 1.0).max(0.0);
+            (rise * factor).ceil() + px(12.0)
+        } else {
+            0.0
+        };
+        let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
         let window_zone = zone(room_x, room_top, room_x, room.max(margin));
         let window_frame = DockFrame::new(
             edge,
@@ -633,6 +663,7 @@ impl App {
 
     pub(super) fn render(&mut self) -> Result<()> {
         self.sync_companion();
+        let wave = self.wave_config();
         let Some(stage) = &mut self.stage else {
             self.sync_weather();
             return Ok(());
@@ -738,6 +769,8 @@ impl App {
             target,
             slide,
             snap: at_rest,
+            show_labels: self.config.show_labels,
+            wave,
         })?;
 
         let visible = !self.fullscreen;

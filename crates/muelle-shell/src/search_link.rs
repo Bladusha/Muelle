@@ -32,6 +32,8 @@ pub const STATUS: u32 = WM_APP + 24;
 pub const SHOW_LAUNCHPAD: u32 = WM_APP + 25;
 /// Toggle the search window from its keyboard shortcut (`Win+S`).
 pub const HOTKEY: u32 = WM_APP + 26;
+/// Open or toggle the custom Win/Start menu.
+pub const SHOW_START: u32 = WM_APP + 27;
 
 /// The running search process's window, if any.
 fn window() -> Option<HWND> {
@@ -61,6 +63,12 @@ pub fn show() -> bool {
 #[must_use]
 pub fn show_launchpad() -> bool {
     open(SHOW_LAUNCHPAD)
+}
+
+/// Opens or toggles the custom Win/Start menu. `false` if worker is not running.
+#[must_use]
+pub fn show_start() -> bool {
+    open(SHOW_START)
 }
 
 fn open(message: u32) -> bool {

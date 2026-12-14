@@ -44,8 +44,10 @@ pub(super) fn run_outside(outside: Outside) {
     };
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
-        Outside::OpenStart(Some(anchor)) => launcher::open_start_menu_from(anchor),
-        Outside::OpenStart(None) => launcher::open_start_menu(),
+        Outside::OpenStart(anchor) => {
+            let _ = anchor;
+            crate::search_worker::open_start();
+        }
         Outside::OpenLaunchpad => crate::search_worker::open_launchpad(),
         Outside::Activate(windows) => launcher::activate(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),

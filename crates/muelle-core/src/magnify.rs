@@ -41,6 +41,12 @@ pub struct Magnified {
     pub left: f32,
     /// Right glass edge; expansion extends outward from the resting width.
     pub right: f32,
+    /// Magnified horizontal position of the cursor along the dock.
+    pub wave_center: f32,
+    /// Effective half-width of the magnification wave in magnified dock coordinates.
+    pub wave_radius: f32,
+    /// Current effective magnification strength `(max_scale - 1.0) * amount`.
+    pub wave_strength: f32,
     pub rects: Vec<Rect>,
 }
 
@@ -101,6 +107,9 @@ pub fn magnify(layout: &Layout, cursor: f32, amount: f32, magnifier: &Magnifier)
     Magnified {
         left: shift_left + centering,
         right: layout.width + shift_right + centering,
+        wave_center: cursor + centering,
+        wave_radius: range * (1.0 + 0.5 * strength),
+        wave_strength: strength,
         rects,
     }
 }

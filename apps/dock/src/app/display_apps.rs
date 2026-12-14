@@ -1,6 +1,6 @@
 //! Per-display presentation of the shared roster, never a second window tracker.
 use super::{App, Entry, Role, window_of};
-use muelle_config::DockApps;
+use muelle_config::{DockApps, DockDisplayContent};
 use muelle_core::layout::ItemKind;
 use muelle_shell::system;
 use std::cell::RefCell;
@@ -31,8 +31,18 @@ pub(super) struct DisplayApps {
 }
 
 impl App {
+    pub(super) fn tracks_display_apps(&self) -> bool {
+        self.config.dock_apps == DockApps::Display
+            || self.config.dock_content_by_display.values().any(|mode| {
+                matches!(
+                    mode,
+                    DockDisplayContent::PinnedAndDisplay | DockDisplayContent::OnlyDisplayApps
+                )
+            })
+    }
+
     pub(super) fn sync_display_apps(&mut self) -> bool {
-        if self.config.dock_apps == DockApps::All {
+        if !self.tracks_display_apps() {
             let changed = !self.display_apps.screens.is_empty();
             self.display_apps = DisplayApps::default();
             return changed;
@@ -61,7 +71,7 @@ impl App {
     /// Location bursts share the existing fullscreen timer. Unknown/child windows
     /// and disabled filtering cost no native query or enumeration.
     pub(super) fn queue_display_app(&mut self, hwnd: isize) -> bool {
-        self.config.dock_apps == DockApps::Display
+        self.tracks_display_apps()
             && self.display_apps.screens.contains_key(&hwnd)
             && self.display_apps.pending.insert(hwnd)
     }
@@ -82,25 +92,26 @@ impl App {
         changed
     }
 
+    fn window_on_display_strict(&self, hwnd: isize, screen: RECT) -> bool {
+        self.display_apps
+            .screens
+            .get(&hwnd)
+            .is_none_or(|cached| *cached == screen)
+    }
+
     pub(super) fn window_on_display(&self, hwnd: isize, screen: Option<RECT>) -> bool {
-        self.config.dock_apps == DockApps::All
-            || screen.is_none()
-            || self
-                .display_apps
-                .screens
-                .get(&hwnd)
-                .is_none_or(|cached| Some(*cached) == screen)
+        screen.is_none_or(|s| {
+            self.display_content_on(s) == DockDisplayContent::All
+                || self.window_on_display_strict(hwnd, s)
+        })
     }
 
     pub(super) fn app_display(&self) -> Option<RECT> {
-        (self.config.dock_apps == DockApps::Display)
-            .then(|| {
-                self.stage
-                    .as_ref()
-                    .map(|stage| stage.key.screen)
-                    .or_else(|| self.dock_monitor().map(|m| m.screen))
-            })
-            .flatten()
+        self.stage
+            .as_ref()
+            .map(|stage| stage.key.screen)
+            .or_else(|| self.dock_monitor().map(|m| m.screen))
+            .filter(|&screen| self.display_content_on(screen) != DockDisplayContent::All)
     }
 
     pub(super) fn windows_of_on(&self, id: &str, screen: Option<RECT>) -> Vec<isize> {
@@ -113,20 +124,70 @@ impl App {
 
     pub(super) fn entries_on_display(&self, screen: RECT) -> Vec<Entry> {
         let entries = self.current_entries();
-        if self.config.dock_apps == DockApps::All {
+        let mode = self.display_content_on(screen);
+        if mode == DockDisplayContent::All {
             return entries;
         }
         let local: HashSet<&str> = self
             .windows
             .iter()
-            .filter(|w| self.window_on_display(w.hwnd, Some(screen)))
+            .filter(|w| self.window_on_display_strict(w.hwnd, screen))
             .map(|w| w.app_id.as_str())
             .collect();
-        let running: HashSet<&str> = self.windows.iter().map(|w| w.app_id.as_str()).collect();
-        filter_entries(entries, self.roster.pinned(), &running, &local, |hwnd| {
-            self.window_on_display(hwnd, Some(screen))
-        })
+        match mode {
+            DockDisplayContent::All | DockDisplayContent::Default => entries,
+            DockDisplayContent::PinnedAndDisplay => {
+                let running: HashSet<&str> = self.windows.iter().map(|w| w.app_id.as_str()).collect();
+                filter_entries(entries, self.roster.pinned(), &running, &local, |hwnd| {
+                    self.window_on_display_strict(hwnd, screen)
+                })
+            }
+            DockDisplayContent::OnlyDisplayApps => {
+                filter_only_display_apps(entries, &local, |hwnd| {
+                    self.window_on_display_strict(hwnd, screen)
+                })
+            }
+        }
     }
+}
+
+fn filter_only_display_apps(
+    entries: Vec<Entry>,
+    local: &HashSet<&str>,
+    window_visible: impl Fn(isize) -> bool,
+) -> Vec<Entry> {
+    let mut apps = Vec::new();
+    let mut windows = Vec::new();
+    for mut entry in entries {
+        let Some(id) = entry.id.as_deref() else {
+            continue;
+        };
+        match entry.role {
+            Role::App if local.contains(id) => {
+                entry.running = true;
+                apps.push(entry);
+            }
+            Role::Group if entry.members.iter().any(|m| local.contains(m.as_str())) => {
+                entry.running = true;
+                apps.push(entry);
+            }
+            Role::Window if window_of(id).is_some_and(&window_visible) => {
+                windows.push(entry);
+            }
+            _ => {}
+        }
+    }
+    if !apps.is_empty() && !windows.is_empty() {
+        apps.push(Entry {
+            kind: ItemKind::Separator,
+            id: None,
+            role: Role::Folder,
+            running: false,
+            members: Vec::new(),
+        });
+    }
+    apps.extend(windows);
+    apps
 }
 
 fn filter_entries(

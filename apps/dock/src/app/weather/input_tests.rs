@@ -86,6 +86,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             icon_size: 48,
             density: app.config.dock_density,
             max_scale: 1.6,
+            magnify_range: 30,
             indicators: false,
             widgets: vec![muelle_config::DockWidget::Weather],
             weather_compact: false,

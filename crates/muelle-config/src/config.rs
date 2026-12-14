@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Appearance, ClockFormat, DOCK_EDGE_GAP_RANGE, DOCK_WINDOW_GAP_RANGE, DockApps,
-    DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, GenieSpeed,
-    ICON_SIZE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle, MAX_ICON_TILE_COLORS,
-    MAX_MAGNIFIED_SIZE, MascotCharacter, MenuBarIcon, PinnedFolder, PlayerStyle, SearchConfig,
-    UsageGauge, UsageGrouping, WeatherCity, WeatherLocation, WeatherLocationMode, WeatherStyle,
-    WeatherTemperatureUnit, WindowPreviews,
+    DockAutoHideSpeed, DockDensity, DockDisplayContent, DockGroup, DockPosition, DockWidget,
+    GenieSpeed, ICON_SIZE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle,
+    MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE, MascotCharacter, MenuBarIcon, MenuBarInk,
+    PinnedFolder, PlayerStyle, SearchConfig, SearchMonitor, StartIconStyle, UsageGauge,
+    UsageGrouping, WeatherCity, WeatherLocation, WeatherLocationMode, WeatherStyle,
+    WeatherTemperatureUnit, WinKeyMode, WindowPreviews, parse_hex_color,
 };
 
 pub const CURRENT_VERSION: u32 = 1;
@@ -78,10 +79,32 @@ pub struct Config {
     /// Optional per-display edge overrides when `dock_all_displays` is enabled,
     /// keyed by the same display identity as `dock_monitor` (issue #194).
     pub dock_position_by_display: std::collections::BTreeMap<String, DockPosition>,
+    /// Optional per-display resting icon size overrides (24..=96).
+    pub dock_icon_size_by_display: std::collections::BTreeMap<String, u32>,
+    /// Optional per-display magnified icon size overrides (32..=128).
+    pub dock_magnified_size_by_display: std::collections::BTreeMap<String, u32>,
+    /// Optional per-display dock content mode (all, pinned+display, or only running apps on that display).
+    pub dock_content_by_display: std::collections::BTreeMap<String, DockDisplayContent>,
+    /// Stretch the glass dock background along the icon magnification wave.
+    pub dock_wave_background: bool,
+    /// Wave height as a percentage of icon magnification rise (0..=150).
+    pub dock_wave_strength: u32,
+    /// Wave horizontal smoothness/shoulder width percentage (50..=180).
+    pub dock_wave_spread: u32,
+    /// Magnification wave span in tenths of icons (15..=60 => 1.5..=6.0 icons).
+    pub dock_magnify_range: u32,
     /// Fixed display interface identity; None preserves automatic edge switching.
     pub dock_monitor: Option<String>,
     /// Show simultaneous Docks on every connected display at the same time.
     pub dock_all_displays: bool,
+    /// Display IDs where the Dock is explicitly disabled when `dock_all_displays` is on.
+    pub dock_disabled_displays: Vec<String>,
+    /// Display IDs where the Menu Bar is explicitly disabled when `menu_bar_all_displays` is on.
+    pub menu_bar_disabled_displays: Vec<String>,
+    /// What happens on a solo Win key tap or Dock Start icon click.
+    pub win_key_mode: WinKeyMode,
+    /// Which monitor opens the custom Win menu.
+    pub win_menu_monitor: SearchMonitor,
     /// Which running windows each dock displays; pins remain available everywhere.
     pub dock_apps: DockApps,
     /// Distance from the chosen screen edge, in logical pixels.
@@ -92,6 +115,8 @@ pub struct Config {
     pub dock_density: DockDensity,
     pub dock_auto_hide_speed: DockAutoHideSpeed,
     pub show_start: bool,
+    pub start_icon_style: StartIconStyle,
+    pub show_labels: bool,
     /// A tap of the Windows key opens Start on the display with the pointer,
     /// beside its dock's Start icon, rather than on the primary display.
     /// Off by default: Muelle then leaves the key alone.
@@ -217,6 +242,29 @@ pub struct Config {
     /// Claude Code notices (finished, permission request) in the menu bar;
     /// installs hooks in Claude Code's settings.
     pub menu_bar_island_ai_notices: bool,
+    pub menu_bar_blur: u8,
+    pub menu_bar_opacity: Option<u8>,
+    pub menu_bar_custom_color: Option<String>,
+    pub menu_bar_ink: MenuBarInk,
+    pub menu_bar_border: bool,
+    pub menu_bar_height: u32,
+    pub menu_bar_font_size: u32,
+    pub menu_bar_side_margin: u32,
+    pub menu_bar_item_gap: u32,
+    pub menu_bar_show_app_name: bool,
+    pub menu_bar_show_clock: bool,
+    pub menu_bar_show_date: bool,
+    pub menu_bar_show_control_center: bool,
+    pub menu_bar_show_search: bool,
+    pub menu_bar_show_bluetooth: bool,
+    pub menu_bar_show_network: bool,
+    pub menu_bar_show_volume: bool,
+    pub menu_bar_show_battery: bool,
+    pub menu_bar_show_input: bool,
+    pub menu_bar_show_tray: bool,
+    pub menu_bar_show_hidden_icons: bool,
+    pub menu_bar_show_task_view: bool,
+    pub menu_bar_show_widgets: bool,
     /// Opt-in peripheral monitoring. Off means no accessory reader or queries.
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
@@ -443,6 +491,28 @@ impl Config {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
+        self.dock_wave_strength = self.dock_wave_strength.clamp(0, 150);
+        self.dock_wave_spread = self.dock_wave_spread.clamp(50, 180);
+        self.dock_magnify_range = self.dock_magnify_range.clamp(15, 60);
+        self.menu_bar_blur = self.menu_bar_blur.min(100);
+        self.menu_bar_opacity = self.menu_bar_opacity.map(|v| v.min(100));
+        self.menu_bar_custom_color = self
+            .menu_bar_custom_color
+            .filter(|c| parse_hex_color(c).is_some());
+        self.menu_bar_height = self.menu_bar_height.clamp(22, 44);
+        self.menu_bar_font_size = self.menu_bar_font_size.clamp(10, 18);
+        self.menu_bar_side_margin = self.menu_bar_side_margin.clamp(4, 36);
+        self.menu_bar_item_gap = self.menu_bar_item_gap.clamp(4, 32);
+        self.dock_icon_size_by_display = self
+            .dock_icon_size_by_display
+            .into_iter()
+            .map(|(k, v)| (k, v.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1)))
+            .collect();
+        self.dock_magnified_size_by_display = self
+            .dock_magnified_size_by_display
+            .into_iter()
+            .map(|(k, v)| (k, v.clamp(32, 128)))
+            .collect();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
         self.weather_auto_city = self.weather_auto_city.filter(|city| {
@@ -498,15 +568,28 @@ impl Default for Config {
             icon_tile_colors: std::collections::BTreeMap::new(),
             dock_monitor: None,
             dock_all_displays: false,
+            dock_disabled_displays: Vec::new(),
+            menu_bar_disabled_displays: Vec::new(),
+            win_key_mode: WinKeyMode::CustomStart,
+            win_menu_monitor: SearchMonitor::Mouse,
             dock_apps: DockApps::All,
             dock_edge_gap: 8,
             dock_window_gap: 8,
             magnification: true,
             dock_position: DockPosition::Bottom,
             dock_position_by_display: std::collections::BTreeMap::new(),
+            dock_icon_size_by_display: std::collections::BTreeMap::new(),
+            dock_magnified_size_by_display: std::collections::BTreeMap::new(),
+            dock_content_by_display: std::collections::BTreeMap::new(),
+            dock_wave_background: true,
+            dock_wave_strength: 100,
+            dock_wave_spread: 115,
+            dock_magnify_range: 30,
             dock_density: DockDensity::Normal,
             dock_auto_hide_speed: DockAutoHideSpeed::Fast,
             show_start: true,
+            start_icon_style: StartIconStyle::Windows11,
+            show_labels: false,
             start_on_pointer_display: false,
             show_trash: true,
             show_downloads: true,
@@ -553,6 +636,29 @@ impl Default for Config {
             menu_bar_island_merged: false,
             menu_bar_island_cover_tint: false,
             menu_bar_island_ai_notices: false,
+            menu_bar_blur: 100,
+            menu_bar_opacity: None,
+            menu_bar_custom_color: None,
+            menu_bar_ink: MenuBarInk::Auto,
+            menu_bar_border: false,
+            menu_bar_height: 28,
+            menu_bar_font_size: 13,
+            menu_bar_side_margin: 14,
+            menu_bar_item_gap: 16,
+            menu_bar_show_app_name: true,
+            menu_bar_show_clock: true,
+            menu_bar_show_date: true,
+            menu_bar_show_control_center: true,
+            menu_bar_show_search: true,
+            menu_bar_show_bluetooth: true,
+            menu_bar_show_network: true,
+            menu_bar_show_volume: true,
+            menu_bar_show_battery: true,
+            menu_bar_show_input: true,
+            menu_bar_show_tray: true,
+            menu_bar_show_hidden_icons: true,
+            menu_bar_show_task_view: true,
+            menu_bar_show_widgets: true,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
             menu_bar_circle_menu: true,

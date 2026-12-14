@@ -8,9 +8,11 @@ import {
   type DockPosition,
   type DockDensity,
   type DockApps,
+  type DockDisplayContent,
   type DockAutoHideSpeed,
   type DockHidingMode,
   type IconStyle,
+  type StartIconStyle,
   type GenieSpeed,
   type MascotCharacter,
   type IslandStyle, type IslandPosition, type PlayerStyle,
@@ -27,6 +29,9 @@ import {
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
   type MenuBarIcon,
+  type MenuBarInk,
+  type SearchMonitor,
+  type WinKeyMode,
   menuIconPreview,
   pickMenuIcon,
   checkUpdate,
@@ -410,6 +415,32 @@ export function App() {
   };
   const menuIcon = config.menuBarIcon ?? "windows";
   const iconShown = config.menuBarCircle ?? true;
+  const isRu = config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"));
+  const toggleDisplayDisabled = (list: string[] | undefined, id: string, enabled: boolean): string[] => {
+    const current = list ?? [];
+    if (enabled) return current.filter((item) => item !== id);
+    return current.includes(id) ? current : [...current, id];
+  };
+  const displayMapGet = <T,>(map: Record<string, T> | undefined, id: string): T | undefined => {
+    if (!map) return undefined;
+    if (id in map) return map[id];
+    const lower = id.toLowerCase();
+    const match = Object.entries(map).find(([key]) => key.toLowerCase() === lower);
+    return match?.[1];
+  };
+  const withDisplayMapValue = <T,>(
+    map: Record<string, T> | undefined,
+    id: string,
+    value: T | undefined,
+  ): Record<string, T> => {
+    const next: Record<string, T> = {};
+    const lower = id.toLowerCase();
+    for (const [k, v] of Object.entries(map ?? {})) {
+      if (k.toLowerCase() !== lower) next[k] = v;
+    }
+    if (value !== undefined) next[id] = value;
+    return next;
+  };
   const ownMenuBarTheme = config.menuBarAppearance != null;
   // The island needs the menu bar and something to put in it.
   const islandAvailable = config.menuBar && (config.menuBarMusic || config.aiUsage);
@@ -597,6 +628,226 @@ export function App() {
             </>
           ) : section === "dock" ? (
             <>
+              <Card title={isRu ? "Клавиша Win и меню «Пуск»" : "Win Key & Start Menu"}>
+                <Row
+                  label={isRu ? "Действие по клавише Win" : "Win key & Start button action"}
+                  hint={
+                    isRu
+                      ? "Одиночное нажатие Win и клик по иконке Windows в доке. Комбинации Win+D, Win+E, Win+Shift+S, Win+V работают как обычно."
+                      : "Solo Win tap and Dock Start button. Shortcuts like Win+D, Win+E, Win+Shift+S, Win+V keep working natively."
+                  }
+                >
+                  <Segmented<WinKeyMode>
+                    label="Win key mode"
+                    value={config.winKeyMode ?? "customStart"}
+                    options={[
+                      { value: "customStart", label: isRu ? "Меню Muelle" : "Muelle Menu" },
+                      { value: "search", label: isRu ? "Поиск" : "Search" },
+                      { value: "windows", label: "Windows" },
+                    ]}
+                    onChange={(winKeyMode) => update({ winKeyMode })}
+                  />
+                </Row>
+                <SubRow
+                  label={isRu ? "Монитор для Win-меню" : "Win menu monitor"}
+                  hint={isRu ? "На каком экране открывать стеклянное Win-меню" : "Which display opens the custom Win menu"}
+                  open={(config.winKeyMode ?? "customStart") !== "windows"}
+                >
+                  <Segmented<SearchMonitor>
+                    label="Win menu monitor"
+                    value={config.winMenuMonitor ?? "mouse"}
+                    options={[
+                      { value: "mouse", label: isRu ? "Под курсором" : "Under cursor" },
+                      { value: "active", label: isRu ? "Активное окно" : "Active window" },
+                      { value: "primary", label: isRu ? "Основной" : "Primary" },
+                    ]}
+                    onChange={(winMenuMonitor) => update({ winMenuMonitor })}
+                  />
+                </SubRow>
+              </Card>
+              <Card title={isRu ? "Настройка нескольких мониторов" : "Multi-Monitor Setup"}>
+                <Row
+                  label={isRu ? "Док на нескольких мониторах" : "Dock on multiple displays"}
+                  hint={isRu ? "Позволяет включать и настраивать док на каждом мониторе отдельно" : "Enable and configure the dock independently per display"}
+                >
+                  <Toggle
+                    label="Dock on multiple displays"
+                    checked={config.dockAllDisplays ?? false}
+                    onChange={(dockAllDisplays) => update({ dockAllDisplays })}
+                  />
+                </Row>
+                <Row
+                  label={isRu ? "Верхняя панель на нескольких мониторах" : "Menu bar on multiple displays"}
+                  hint={isRu ? "Позволяет включать или отключать верхнюю панель на доп. мониторах" : "Enable or disable the top menu bar per secondary display"}
+                >
+                  <Toggle
+                    label="Menu bar on multiple displays"
+                    checked={config.menuBarAllDisplays ?? true}
+                    onChange={(menuBarAllDisplays) => update({ menuBarAllDisplays })}
+                  />
+                </Row>
+                <Row
+                  label={isRu ? "Затемнять неактивную верхнюю панель" : "Dim inactive menu bar"}
+                  hint={isRu ? "Приглушать панель на мониторе, где сейчас нет фокуса" : "Dim the menu bar on displays without focus"}
+                >
+                  <Toggle
+                    label="Dim inactive menu bar"
+                    checked={config.menuBarDimInactive ?? false}
+                    onChange={(menuBarDimInactive) => update({ menuBarDimInactive })}
+                  />
+                </Row>
+                <Row
+                  label={isRu ? "Подключённые мониторы" : "Connected displays"}
+                  hint={
+                    displays.length > 1
+                      ? (isRu ? "Индивидуальные настройки дока, позиции и верхней панели для каждого экрана" : "Per-display dock, position, and menu bar controls")
+                      : (isRu ? "Подключите второй монитор для раздельной настройки экранов" : "Connect a second monitor to configure displays individually")
+                  }
+                  stacked
+                >
+                  <div className="display-positions">
+                    {displays.map((display, index) => {
+                      const title = `${index + 1} · ${display.name}`;
+                      const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
+                      const dockEnabledOnThis = display.primary
+                        ? true
+                        : Boolean(config.dockAllDisplays) && !(config.dockDisabledDisplays ?? []).includes(display.id);
+                      const barEnabledOnThis = display.primary
+                        ? Boolean(config.menuBar)
+                        : Boolean(config.menuBar && (config.menuBarAllDisplays ?? true)) && !(config.menuBarDisabledDisplays ?? []).includes(display.id);
+                      const customIcon = displayMapGet(config.dockIconSizeByDisplay, display.id);
+                      const customMag = displayMapGet(config.dockMagnifiedSizeByDisplay, display.id);
+                      const hasCustomSize = customIcon !== undefined || customMag !== undefined;
+                      const effIcon = customIcon ?? config.iconSize;
+                      const effMag = Math.max(effIcon, customMag ?? config.magnifiedSize);
+                      const displayContent = displayMapGet(config.dockContentByDisplay, display.id) ?? "default";
+                      return (
+                        <div className="display-position-row" key={`multi-${display.id}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                            <div className="display-position-info">
+                              <span className="display-position-name">{title}</span>
+                              <span className="display-position-meta">{meta}</span>
+                            </div>
+                            <Segmented<DisplayPositionChoice>
+                              label={`${t.dockPositionByDisplay}: ${title}`}
+                              value={displayPositionOf(config.dockPositionByDisplay, display.id)}
+                              options={[
+                                { value: "default", label: t.dockPositionDefault },
+                                { value: "left", label: t.dockPositionLeft },
+                                { value: "bottom", label: t.dockPositionBottom },
+                                { value: "right", label: t.dockPositionRight },
+                              ]}
+                              onChange={(choice) => update({
+                                dockAllDisplays: displays.length > 1 ? true : config.dockAllDisplays,
+                                dockPositionByDisplay: withDisplayPosition(
+                                  config.dockPositionByDisplay,
+                                  display.id,
+                                  choice,
+                                ),
+                              })}
+                            />
+                          </div>
+                          {!display.primary ? (
+                            <div style={{ display: "flex", gap: 20, alignItems: "center", flexWrap: "wrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <span className="row-hint">{isRu ? "Док:" : "Dock:"}</span>
+                                <Toggle
+                                  label={`Dock on ${title}`}
+                                  checked={dockEnabledOnThis}
+                                  onChange={(enabled) => update({
+                                    dockAllDisplays: enabled ? true : config.dockAllDisplays,
+                                    dockDisabledDisplays: toggleDisplayDisabled(config.dockDisabledDisplays, display.id, enabled),
+                                  })}
+                                />
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <span className="row-hint">{isRu ? "Верхняя панель:" : "Menu bar:"}</span>
+                                <Toggle
+                                  label={`Menu bar on ${title}`}
+                                  checked={barEnabledOnThis}
+                                  onChange={(enabled) => update({
+                                    menuBarAllDisplays: enabled ? true : config.menuBarAllDisplays,
+                                    menuBarDisabledDisplays: toggleDisplayDisabled(config.menuBarDisabledDisplays, display.id, enabled),
+                                  })}
+                                />
+                              </div>
+                            </div>
+                          ) : null}
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                            <span className="row-hint">{isRu ? "Что показывать в доке:" : "Dock content:"}</span>
+                            <Select<DockDisplayContent>
+                              label={`Dock content on ${title}`}
+                              value={displayContent}
+                              options={[
+                                { value: "default", label: isRu ? "Как в общих настройках" : "Global default" },
+                                { value: "all", label: isRu ? "Все приложения и закреплённые" : "All apps & pinned" },
+                                { value: "pinnedAndDisplay", label: isRu ? "Закреплённые + окна этого экрана" : "Pinned + display windows" },
+                                { value: "onlyDisplayApps", label: isRu ? "Только приложения этого монитора" : "Only this monitor's apps" },
+                              ]}
+                              onChange={(choice) => update({
+                                dockContentByDisplay: withDisplayMapValue(
+                                  config.dockContentByDisplay,
+                                  display.id,
+                                  choice === "default" ? undefined : choice,
+                                ),
+                              })}
+                            />
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                            <span className="row-hint">{isRu ? "Свой размер иконок на этом мониторе:" : "Custom icon size on this display:"}</span>
+                            <Toggle
+                              label={`Custom size on ${title}`}
+                              checked={hasCustomSize}
+                              onChange={(enabled) => update(
+                                enabled
+                                  ? {
+                                      dockIconSizeByDisplay: withDisplayMapValue(config.dockIconSizeByDisplay, display.id, effIcon),
+                                      dockMagnifiedSizeByDisplay: withDisplayMapValue(config.dockMagnifiedSizeByDisplay, display.id, effMag),
+                                    }
+                                  : {
+                                      dockIconSizeByDisplay: withDisplayMapValue(config.dockIconSizeByDisplay, display.id, undefined),
+                                      dockMagnifiedSizeByDisplay: withDisplayMapValue(config.dockMagnifiedSizeByDisplay, display.id, undefined),
+                                    },
+                              )}
+                            />
+                          </div>
+                          {hasCustomSize ? (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                                <span className="row-hint">{isRu ? "Размер иконок" : "Icon size"}</span>
+                                <Slider
+                                  label={`Icon size on ${title}`}
+                                  value={effIcon}
+                                  min={ICON_SIZE.min}
+                                  max={ICON_SIZE.max}
+                                  onChange={(val) => update({
+                                    dockIconSizeByDisplay: withDisplayMapValue(config.dockIconSizeByDisplay, display.id, val),
+                                    dockMagnifiedSizeByDisplay: effMag < val
+                                      ? withDisplayMapValue(config.dockMagnifiedSizeByDisplay, display.id, val)
+                                      : config.dockMagnifiedSizeByDisplay,
+                                  })}
+                                />
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                                <span className="row-hint">{isRu ? "Размер при увеличении" : "Magnified size"}</span>
+                                <Slider
+                                  label={`Magnified size on ${title}`}
+                                  value={effMag}
+                                  min={effIcon}
+                                  max={MAX_MAGNIFIED_SIZE}
+                                  onChange={(val) => update({
+                                    dockMagnifiedSizeByDisplay: withDisplayMapValue(config.dockMagnifiedSizeByDisplay, display.id, val),
+                                  })}
+                                />
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Row>
+              </Card>
               <Card title={t.groupAppearance}>
                 <VisualChoices<DockPosition>
                   label={t.dockPosition}
@@ -735,6 +986,67 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              <Card title={isRu ? "Анимация док-бара (Жидкая волна)" : "Dock Animation (Liquid Wave)"}>
+                <Row
+                  label={isRu ? "Жидкий фон за иконками" : "Stretch background behind icons"}
+                  hint={
+                    isRu
+                      ? "Стеклянный фон плавно вытягивается волной вверх, повторяя увеличение иконок при наведении"
+                      : "Smoothly stretches the glass dock contour along the icon magnification wave"
+                  }
+                >
+                  <Toggle
+                    label="Liquid wave dock background"
+                    checked={config.dockWaveBackground ?? true}
+                    onChange={(dockWaveBackground) => update({ dockWaveBackground })}
+                  />
+                </Row>
+                <SubRow
+                  label={isRu ? "Высота волны фона" : "Wave height"}
+                  hint={isRu ? "Насколько сильно подложка вытягивается за иконкой (100% — по высоте иконки)" : "How tall the glass wave rises relative to icon magnification"}
+                  open={config.dockWaveBackground ?? true}
+                >
+                  <Slider
+                    label="Wave height"
+                    value={config.dockWaveStrength ?? 100}
+                    min={0}
+                    max={150}
+                    unit="%"
+                    onChange={(dockWaveStrength) => update({ dockWaveStrength })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={isRu ? "Плавность и ширина волны" : "Wave spread & smoothness"}
+                  hint={isRu ? "Ширина плавного плеча волны по соседним иконкам" : "Width of the smooth wave shoulders across neighboring icons"}
+                  open={config.dockWaveBackground ?? true}
+                >
+                  <Slider
+                    label="Wave spread"
+                    value={config.dockWaveSpread ?? 115}
+                    min={50}
+                    max={180}
+                    unit="%"
+                    onChange={(dockWaveSpread) => update({ dockWaveSpread })}
+                  />
+                </SubRow>
+                <Row
+                  label={isRu ? "Охват волны увеличения" : "Magnification wave span"}
+                  hint={
+                    isRu
+                      ? "Сколько соседних иконок захватывает волна (30 = 3.0 иконки)"
+                      : "How many neighboring icons join the wave (30 = 3.0 icons)"
+                  }
+                >
+                  <Slider
+                    label="Magnification wave span"
+                    value={config.dockMagnifyRange ?? 30}
+                    min={15}
+                    max={60}
+                    unit=""
+                    onChange={(dockMagnifyRange) => update({ dockMagnifyRange })}
+                  />
+                </Row>
+              </Card>
               <Card title={t.groupBehavior}>
                 <VisualChoices<DockHidingMode>
                   label={t.dockHidingMode}
@@ -821,6 +1133,17 @@ export function App() {
                     onChange={(showIndicators) => update({ showIndicators })}
                   />
                 </Row>
+                <Row
+                  icon={<SettingIcon name="indicators" />}
+                  label={(config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"))) ? "Подписи при наведении" : "Hover labels"}
+                  hint={(config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"))) ? "Показывать название приложения над иконкой при наведении курсора" : "Show app name tooltip above the icon on hover"}
+                >
+                  <Toggle
+                    label="Hover labels"
+                    checked={config.showLabels ?? false}
+                    onChange={(showLabels) => update({ showLabels })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="recents" />} label={t.showRecents} hint={t.showRecentsHint}>
                   <Toggle
                     label={t.showRecents}
@@ -873,6 +1196,21 @@ export function App() {
                   <FeatureTile key="downloads" label={t.showDownloads} preview={<DockItemPreview item="downloads" />} checked={config.showDownloads ?? true} onChange={(showDownloads) => update({ showDownloads })} />
                   <FeatureTile key="trash" label={t.showTrash} preview={<DockItemPreview item="trash" />} checked={config.showTrash ?? true} onChange={(showTrash) => update({ showTrash })} />
                 </FeatureTiles>
+                <SubRow
+                  label={(config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"))) ? "Иконка «Пуск»" : "Start icon"}
+                  hint={(config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"))) ? "Стандартный логотип Windows 11 или плитка Muelle" : "Standard Windows 11 logo or Muelle tile"}
+                  open={config.showStart ?? true}
+                >
+                  <Segmented<StartIconStyle>
+                    label="Start icon"
+                    value={config.startIconStyle ?? "windows11"}
+                    options={[
+                      { value: "windows11", label: "Windows 11" },
+                      { value: "muelle", label: "Muelle" },
+                    ]}
+                    onChange={(startIconStyle) => update({ startIconStyle })}
+                  />
+                </SubRow>
               </Card>
               <Card>
                 <Row icon={<SettingIcon name="folder" />} label={t.shortcutsFolder} hint={config.shortcutsFolder ?? t.shortcutsFolderHint}>
@@ -1124,6 +1462,175 @@ export function App() {
                         onChange={(menuBarCircleMenu) => update({ menuBarCircleMenu })}
                       />
                     </SubRow>
+                  </Card>
+                  <Card title={isRu ? "Фон и стекло" : "Background & Glass"}>
+                    <Row
+                      label={isRu ? "Сила размытия (Blur)" : "Backdrop blur"}
+                      hint={isRu ? "Интенсивность размытия фона под верхней панелью (0% отключает блюр)" : "Intensity of background blur behind the menu bar (0% disables blur)"}
+                    >
+                      <Slider
+                        label="Menu bar blur"
+                        value={config.menuBarBlur ?? 100}
+                        min={0}
+                        max={100}
+                        unit="%"
+                        onChange={(menuBarBlur) => update({ menuBarBlur })}
+                      />
+                    </Row>
+                    <Row
+                      label={isRu ? "Своя прозрачность фона" : "Custom background opacity"}
+                      hint={isRu ? "Переопределяет плотность подложки текущей темы (0% — полностью прозрачная)" : "Overrides theme background opacity (0% is completely transparent)"}
+                    >
+                      <Toggle
+                        label="Custom background opacity"
+                        checked={config.menuBarOpacity != null}
+                        onChange={(custom) => update({ menuBarOpacity: custom ? 45 : null })}
+                      />
+                    </Row>
+                    <SubRow label={isRu ? "Непрозрачность подложки" : "Background opacity"} open={config.menuBarOpacity != null}>
+                      <Slider
+                        label="Background opacity"
+                        value={config.menuBarOpacity ?? 45}
+                        min={0}
+                        max={100}
+                        unit="%"
+                        onChange={(menuBarOpacity) => update({ menuBarOpacity })}
+                      />
+                    </SubRow>
+                    <Row
+                      label={isRu ? "Свой цвет фона" : "Custom background color"}
+                      hint={isRu ? "Задать собственный оттенок панели вместо цвета темы" : "Use a custom tint color instead of the theme color"}
+                    >
+                      <Toggle
+                        label="Custom background color"
+                        checked={config.menuBarCustomColor != null}
+                        onChange={(custom) => update({ menuBarCustomColor: custom ? "#141418" : null })}
+                      />
+                    </Row>
+                    <SubRow label={isRu ? "Цвет" : "Color"} open={config.menuBarCustomColor != null}>
+                      <div className="push-group" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <input
+                          type="color"
+                          aria-label="Menu bar color"
+                          value={config.menuBarCustomColor ?? "#141418"}
+                          onChange={(e) => update({ menuBarCustomColor: e.target.value })}
+                          style={{ width: 32, height: 26, border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+                        />
+                        <span className="row-hint" style={{ fontFamily: "monospace" }}>
+                          {config.menuBarCustomColor ?? "#141418"}
+                        </span>
+                        <button type="button" className="push" onClick={() => update({ menuBarCustomColor: null })}>
+                          {isRu ? "Сброс" : "Reset"}
+                        </button>
+                      </div>
+                    </SubRow>
+                    <Row
+                      label={isRu ? "Цвет текста и значков" : "Text & icon color"}
+                      hint={isRu ? "Автоматически по теме или принудительно светлые/тёмные" : "Automatic from theme, or force light/dark"}
+                    >
+                      <Segmented<MenuBarInk>
+                        label="Text & icon color"
+                        value={config.menuBarInk ?? "auto"}
+                        options={[
+                          { value: "auto", label: isRu ? "Авто" : "Auto" },
+                          { value: "light", label: isRu ? "Светлые" : "Light" },
+                          { value: "dark", label: isRu ? "Тёмные" : "Dark" },
+                        ]}
+                        onChange={(menuBarInk) => update({ menuBarInk })}
+                      />
+                    </Row>
+                    <Row
+                      label={isRu ? "Нижняя граница панели" : "Bottom hairline border"}
+                      hint={isRu ? "Тонкая разделительная линия по нижнему краю панели" : "Subtle divider line along the bottom edge"}
+                    >
+                      <Toggle
+                        label="Bottom hairline border"
+                        checked={config.menuBarBorder ?? false}
+                        onChange={(menuBarBorder) => update({ menuBarBorder })}
+                      />
+                    </Row>
+                  </Card>
+                  <Card title={isRu ? "Размеры и отступы" : "Layout & Typography"}>
+                    <Row label={isRu ? "Высота панели" : "Bar height"}>
+                      <Slider
+                        label="Bar height"
+                        value={config.menuBarHeight ?? 28}
+                        min={22}
+                        max={44}
+                        onChange={(menuBarHeight) => update({ menuBarHeight })}
+                      />
+                    </Row>
+                    <Row label={isRu ? "Размер шрифта" : "Font size"}>
+                      <Slider
+                        label="Font size"
+                        value={config.menuBarFontSize ?? 13}
+                        min={10}
+                        max={18}
+                        onChange={(menuBarFontSize) => update({ menuBarFontSize })}
+                      />
+                    </Row>
+                    <Row label={isRu ? "Боковые отступы" : "Side margin"}>
+                      <Slider
+                        label="Side margin"
+                        value={config.menuBarSideMargin ?? 14}
+                        min={4}
+                        max={32}
+                        onChange={(menuBarSideMargin) => update({ menuBarSideMargin })}
+                      />
+                    </Row>
+                    <Row label={isRu ? "Расстояние между значками" : "Item spacing"}>
+                      <Slider
+                        label="Item spacing"
+                        value={config.menuBarItemGap ?? 16}
+                        min={6}
+                        max={28}
+                        onChange={(menuBarItemGap) => update({ menuBarItemGap })}
+                      />
+                    </Row>
+                  </Card>
+                  <Card title={isRu ? "Видимость значков" : "Visible Items"}>
+                    <Row label={isRu ? "Название активного приложения" : "Active app name"}>
+                      <Toggle label="Active app name" checked={config.menuBarShowAppName ?? true} onChange={(menuBarShowAppName) => update({ menuBarShowAppName })} />
+                    </Row>
+                    <Row label={isRu ? "Часы" : "Clock"}>
+                      <Toggle label="Clock" checked={config.menuBarShowClock ?? true} onChange={(menuBarShowClock) => update({ menuBarShowClock })} />
+                    </Row>
+                    <SubRow label={isRu ? "Показывать дату рядом с часами" : "Show date next to clock"} open={config.menuBarShowClock ?? true}>
+                      <Toggle label="Show date" checked={config.menuBarShowDate ?? true} onChange={(menuBarShowDate) => update({ menuBarShowDate })} />
+                    </SubRow>
+                    <Row label={isRu ? "Центр управления" : "Control Center"}>
+                      <Toggle label="Control Center" checked={config.menuBarShowControlCenter ?? true} onChange={(menuBarShowControlCenter) => update({ menuBarShowControlCenter })} />
+                    </Row>
+                    <Row label={isRu ? "Поиск (лупа)" : "Search"}>
+                      <Toggle label="Search" checked={config.menuBarShowSearch ?? true} onChange={(menuBarShowSearch) => update({ menuBarShowSearch })} />
+                    </Row>
+                    <Row label={isRu ? "Сеть (Wi-Fi / Ethernet)" : "Network"}>
+                      <Toggle label="Network" checked={config.menuBarShowNetwork ?? true} onChange={(menuBarShowNetwork) => update({ menuBarShowNetwork })} />
+                    </Row>
+                    <Row label={isRu ? "Звук" : "Volume"}>
+                      <Toggle label="Volume" checked={config.menuBarShowVolume ?? true} onChange={(menuBarShowVolume) => update({ menuBarShowVolume })} />
+                    </Row>
+                    <Row label="Bluetooth">
+                      <Toggle label="Bluetooth" checked={config.menuBarShowBluetooth ?? true} onChange={(menuBarShowBluetooth) => update({ menuBarShowBluetooth })} />
+                    </Row>
+                    <Row label={isRu ? "Батарея" : "Battery"}>
+                      <Toggle label="Battery" checked={config.menuBarShowBattery ?? true} onChange={(menuBarShowBattery) => update({ menuBarShowBattery })} />
+                    </Row>
+                    <Row label={isRu ? "Язык ввода (раскладка)" : "Input language"}>
+                      <Toggle label="Input language" checked={config.menuBarShowInput ?? true} onChange={(menuBarShowInput) => update({ menuBarShowInput })} />
+                    </Row>
+                    <Row label={isRu ? "Системный трей (иконки приложений)" : "System tray icons"}>
+                      <Toggle label="System tray icons" checked={config.menuBarShowTray ?? true} onChange={(menuBarShowTray) => update({ menuBarShowTray })} />
+                    </Row>
+                    <Row label={isRu ? "Стрелка скрытых значков" : "Hidden icons chevron"}>
+                      <Toggle label="Hidden icons chevron" checked={config.menuBarShowHiddenIcons ?? true} onChange={(menuBarShowHiddenIcons) => update({ menuBarShowHiddenIcons })} />
+                    </Row>
+                    <Row label={isRu ? "Представление задач" : "Task View"}>
+                      <Toggle label="Task View" checked={config.menuBarShowTaskView ?? true} onChange={(menuBarShowTaskView) => update({ menuBarShowTaskView })} />
+                    </Row>
+                    <Row label={isRu ? "Виджеты Windows" : "Windows Widgets"}>
+                      <Toggle label="Windows Widgets" checked={config.menuBarShowWidgets ?? true} onChange={(menuBarShowWidgets) => update({ menuBarShowWidgets })} />
+                    </Row>
                   </Card>
                 </>
               ) : null}

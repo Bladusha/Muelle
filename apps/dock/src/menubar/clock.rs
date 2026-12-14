@@ -38,9 +38,14 @@ thread_local! {
 
 /// Current date and time formatted for the user's Windows regional format,
 /// with seconds when `seconds`.
-pub(super) fn text(format: ClockFormat, seconds: bool) -> String {
+pub(super) fn text(format: ClockFormat, seconds: bool, show_date: bool) -> String {
     let time = system::clock_time(seconds);
-    let template = match format {
+    let effective = if show_date {
+        format
+    } else {
+        ClockFormat::Time
+    };
+    let template = match effective {
         ClockFormat::Full => DATE_TEMPLATE,
         ClockFormat::Day => DAY_TEMPLATE,
         ClockFormat::Time if !time.is_empty() => return time,
@@ -248,13 +253,13 @@ mod tests {
 
     #[test]
     fn live_menu_bar_clock_text_includes_date_and_time() {
-        let now = text(ClockFormat::Full, false);
+        let now = text(ClockFormat::Full, false, true);
         assert!(
             now.contains("  ") && now.len() >= 8,
             "expected date and time separated by two spaces, got: {now:?}"
         );
-        let day = text(ClockFormat::Day, false);
-        let time = text(ClockFormat::Time, false);
+        let day = text(ClockFormat::Day, false, true);
+        let time = text(ClockFormat::Time, false, true);
         assert!(
             day.ends_with(&time) && day.len() < now.len(),
             "{day:?} {time:?}"

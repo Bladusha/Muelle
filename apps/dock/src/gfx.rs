@@ -71,7 +71,7 @@ use windows::{
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
                 D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
-                D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext, ID2D1Multithread,
+                D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Multithread,
             },
             Direct3D::D3D_DRIVER_TYPE_WARP,
             Direct3D11::{
@@ -184,6 +184,10 @@ pub struct Gfx {
 }
 
 impl Gfx {
+    pub fn d2d_factory(&self) -> Result<ID2D1Factory> {
+        // SAFETY: `_d2d` is live for the lifetime of `Gfx`.
+        Ok(unsafe { self._d2d.GetFactory()? })
+    }
     /// Submit deferred drawing/destruction work on the owning UI thread.
     /// Use only for coalesced idle maintenance, never per frame or per surface.
     pub(crate) fn flush_released_drawings(&self) -> Result<()> {
@@ -1133,29 +1137,109 @@ impl Gfx {
 
     /// `margin`: the tile's inset as a fraction of `side`, the other tiles'
     /// while every icon is on one (`tiles::INSET`).
-    pub fn start_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
+    pub fn start_brush(
+        &self,
+        side: u32,
+        margin: f32,
+        style: muelle_config::StartIconStyle,
+    ) -> Result<CompositionSurfaceBrush> {
         let size = side as f32;
+        if style == muelle_config::StartIconStyle::Muelle {
+            return self.draw(side, side, |dc| {
+                // Same margin and corner ratio as a macOS app icon.
+                let inset = size * margin;
+                let tile = D2D_RECT_F {
+                    left: inset,
+                    top: inset,
+                    right: size - inset,
+                    bottom: size - inset,
+                };
+                let radius = (size - 2.0 * inset) * 0.225;
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: rgb(0.40, 0.80, 1.0, 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: rgb(0.04, 0.42, 0.95, 1.0),
+                    },
+                ];
+                // SAFETY: Brushes and geometry live for the duration of the drawing calls.
+                unsafe {
+                    let collection = dc.CreateGradientStopCollection(
+                        &stops,
+                        D2D1_COLOR_SPACE_SRGB,
+                        D2D1_COLOR_SPACE_SRGB,
+                        D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                        D2D1_EXTEND_MODE_CLAMP,
+                        D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                    )?;
+                    let gradient = dc.CreateLinearGradientBrush(
+                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: Vector2 {
+                                X: 0.0,
+                                Y: tile.top,
+                            },
+                            endPoint: Vector2 {
+                                X: 0.0,
+                                Y: tile.bottom,
+                            },
+                        },
+                        None,
+                        &collection,
+                    )?;
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: tile,
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        &gradient,
+                    );
+
+                    let white = dc.CreateSolidColorBrush(&rgb(1.0, 1.0, 1.0, 0.97), None)?;
+                    let logo = (size * 0.44).round();
+                    let gap = (logo * 0.046).round().max(1.0);
+                    let pane = ((logo - gap) / 2.0).floor();
+                    let origin = ((size - (2.0 * pane + gap)) / 2.0).round();
+                    for row in 0..2 {
+                        for column in 0..2 {
+                            let left = origin + column as f32 * (pane + gap);
+                            let top = origin + row as f32 * (pane + gap);
+                            dc.FillRectangle(
+                                &D2D_RECT_F {
+                                    left,
+                                    top,
+                                    right: left + pane,
+                                    bottom: top + pane,
+                                },
+                                &white,
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
         self.draw(side, side, |dc| {
-            // Same margin and corner ratio as a macOS app icon.
-            let inset = size * margin;
-            let tile = D2D_RECT_F {
-                left: inset,
-                top: inset,
-                right: size - inset,
-                bottom: size - inset,
-            };
-            let radius = (size - 2.0 * inset) * 0.225;
+            // Standard Windows 11 4-pane blue gradient Start icon without background tile.
+            let logo = (size * 0.68).round();
+            let gap = (logo * 0.06).round().max(1.0);
+            let pane = ((logo - gap) / 2.0).floor();
+            let total = 2.0 * pane + gap;
+            let origin = ((size - total) / 2.0).round();
             let stops = [
                 D2D1_GRADIENT_STOP {
                     position: 0.0,
-                    color: rgb(0.40, 0.80, 1.0, 1.0),
+                    color: rgb(0.30, 0.76, 1.0, 1.0),
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
-                    color: rgb(0.04, 0.42, 0.95, 1.0),
+                    color: rgb(0.0, 0.47, 0.83, 1.0),
                 },
             ];
-            // SAFETY: Brushes and geometry live for the duration of the drawing calls.
+            // SAFETY: Brushes live for the duration of the drawing calls.
             unsafe {
                 let collection = dc.CreateGradientStopCollection(
                     &stops,
@@ -1168,46 +1252,34 @@ impl Gfx {
                 let gradient = dc.CreateLinearGradientBrush(
                     &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                         startPoint: Vector2 {
-                            X: 0.0,
-                            Y: tile.top,
+                            X: origin,
+                            Y: origin,
                         },
                         endPoint: Vector2 {
-                            X: 0.0,
-                            Y: tile.bottom,
+                            X: origin + total,
+                            Y: origin + total,
                         },
                     },
                     None,
                     &collection,
                 )?;
-                dc.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: tile,
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    &gradient,
-                );
-
-                // The Windows logo: four square panes split by a thin gap
-                // (0.85 of 18.5 units in its SVG), on whole pixels so the
-                // edges stay sharp at every icon size.
-                let white = dc.CreateSolidColorBrush(&rgb(1.0, 1.0, 1.0, 0.97), None)?;
-                let logo = (size * 0.44).round();
-                let gap = (logo * 0.046).round().max(1.0);
-                let pane = ((logo - gap) / 2.0).floor();
-                let origin = ((size - (2.0 * pane + gap)) / 2.0).round();
+                let radius = (pane * 0.12).max(1.0);
                 for row in 0..2 {
                     for column in 0..2 {
                         let left = origin + column as f32 * (pane + gap);
                         let top = origin + row as f32 * (pane + gap);
-                        dc.FillRectangle(
-                            &D2D_RECT_F {
-                                left,
-                                top,
-                                right: left + pane,
-                                bottom: top + pane,
+                        dc.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left,
+                                    top,
+                                    right: left + pane,
+                                    bottom: top + pane,
+                                },
+                                radiusX: radius,
+                                radiusY: radius,
                             },
-                            &white,
+                            &gradient,
                         );
                     }
                 }

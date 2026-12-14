@@ -1,3 +1,11 @@
+> **Fork notice:** This is a custom fork of [**crafter-station/Muelle**](https://github.com/crafter-station/Muelle) (based on `v0.1.40`), maintained at [**Bladusha/Muelle**](https://github.com/Bladusha/Muelle).
+>
+> ### Additional Features in This Fork
+> - **Smooth Liquid Wave Dock Background:** $C^2$-continuous icon-bound Lp-norm wave geometry rendered with analytical Hermite cubic Beziers in Direct2D (`dockWaveBackground`, `dockWaveStrength`, `dockWaveSpread`, `dockMagnifyRange`) — wraps smoothly around every magnified icon without clipping corners or distorting dock edges.
+> - **Deep Menu Bar Customization:** Adjustable blur strength (`0–100%`), background opacity, custom tint color, ink/text color override, bottom hairline border, height, font size, margins, item spacing, and individual toggles for every system status icon and date display.
+> - **Custom `Win` Key & Windows 11 Start Icon:** Low-level `Win` key hook (`winKeyMode`) that opens Muelle's custom glass Start/Search menu on a solo `Win` tap while preserving all `Win+*` system shortcuts (`Win+D`, `Win+E`, `Win+Shift+S`, etc.), plus an option to use the standard Windows 11 Start icon (`startIconStyle`) and toggle dock hover labels (`showLabels`).
+> - **Per-Monitor Customization:** Independent dock/menu bar visibility per display (`dockDisabledDisplays`, `menuBarDisabledDisplays`), per-display icon and magnification sizes (`dockIconSizeByDisplay`, `dockMagnifiedSizeByDisplay`), per-display app filtering (`dockContentByDisplay` / `onlyDisplayApps`), and Start menu monitor selection (`winMenuMonitor`).
+
 <div align="center">
   
 <img width="50%" alt="Frame 1116606779" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />

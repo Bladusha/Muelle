@@ -231,12 +231,22 @@ impl App {
         // The search window shares the theme and the language.
         let search_changed = config.search != self.config.search
             || config.appearance != self.config.appearance
-            || config.language != self.config.language;
+            || config.language != self.config.language
+            || config.win_key_mode != self.config.win_key_mode
+            || config.win_menu_monitor != self.config.win_menu_monitor
+            || config.pinned != self.config.pinned;
         let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
         let moved = config.dock_position != self.config.dock_position
             || config.dock_position_by_display != self.config.dock_position_by_display
+            || config.dock_icon_size_by_display != self.config.dock_icon_size_by_display
+            || config.dock_magnified_size_by_display != self.config.dock_magnified_size_by_display
+            || config.dock_content_by_display != self.config.dock_content_by_display
+            || config.dock_magnify_range != self.config.dock_magnify_range
             || config.dock_monitor != self.config.dock_monitor
-            || config.dock_all_displays != self.config.dock_all_displays;
+            || config.dock_all_displays != self.config.dock_all_displays
+            || config.dock_disabled_displays != self.config.dock_disabled_displays;
+        let content_changed = config.dock_content_by_display != self.config.dock_content_by_display
+            || config.dock_apps != self.config.dock_apps;
         apply_explorer_pin(&mut self.roster, config.pin_explorer);
         self.slide.omega = config.dock_auto_hide_speed.omega();
         // Turned always visible (or the mascot turned on with it): hello.
@@ -245,7 +255,7 @@ impl App {
             && !(self.config.mascot && self.config.mascot_always_visible);
         self.config = config;
         if search_changed {
-            crate::search_worker::sync(self.config.search.enabled);
+            crate::search_worker::sync(self.config.search.enabled, self.config.win_key_mode);
         }
         if greet {
             self.greet_companion();
@@ -253,6 +263,9 @@ impl App {
         if moved {
             // A hidden dock comes out of its new edge on every display.
             self.apply_edge_settings();
+        }
+        if content_changed {
+            self.sync_display_apps();
         }
         // Updates may have been turned on or off, and the break reminder.
         self.schedule_update();
@@ -282,6 +295,7 @@ impl App {
             self.hide_if_unused()?;
         }
         self.sync_badge_visuals()?;
+        let _ = self.render_dock_mirrors();
         self.render()
     }
 
@@ -432,6 +446,33 @@ impl App {
             },
             usage_weekly: self.config.menu_bar_usage_weekly,
             usage_percent: self.config.menu_bar_usage_percent,
+            blur: self.config.menu_bar_blur.min(100),
+            opacity: self.config.menu_bar_opacity.map(|v| v.min(100)),
+            custom_color: self
+                .config
+                .menu_bar_custom_color
+                .as_deref()
+                .and_then(muelle_config::parse_hex_color),
+            ink: self.config.menu_bar_ink,
+            border: self.config.menu_bar_border,
+            bar_height: self.config.menu_bar_height.clamp(22, 44),
+            font_size: self.config.menu_bar_font_size.clamp(10, 18),
+            side_margin: self.config.menu_bar_side_margin.clamp(4, 32),
+            item_gap: self.config.menu_bar_item_gap.clamp(6, 28),
+            show_app_name: self.config.menu_bar_show_app_name,
+            show_clock: self.config.menu_bar_show_clock,
+            show_date: self.config.menu_bar_show_date,
+            show_control_center: self.config.menu_bar_show_control_center,
+            show_search: self.config.menu_bar_show_search,
+            show_bluetooth: self.config.menu_bar_show_bluetooth,
+            show_network: self.config.menu_bar_show_network,
+            show_volume: self.config.menu_bar_show_volume,
+            show_battery: self.config.menu_bar_show_battery,
+            show_input: self.config.menu_bar_show_input,
+            show_tray: self.config.menu_bar_show_tray,
+            show_hidden_icons: self.config.menu_bar_show_hidden_icons,
+            show_task_view: self.config.menu_bar_show_task_view,
+            show_widgets: self.config.menu_bar_show_widgets,
         };
         if !self.config.menu_bar {
             self.menubar = None;
@@ -493,9 +534,17 @@ impl App {
         };
         let primary = primary_monitor().map(|monitor| monitor.screen);
         let displays: Vec<_> = if self.config.menu_bar_all_displays {
-            monitor_rects()
+            muelle_shell::system::displays::connected()
                 .into_iter()
-                .filter(|screen| Some(*screen) != primary)
+                .filter(|d| {
+                    Some(d.monitor.screen) != primary
+                        && !self
+                            .config
+                            .menu_bar_disabled_displays
+                            .iter()
+                            .any(|id| id == &d.id)
+                })
+                .map(|d| d.monitor.screen)
                 .collect()
         } else {
             Vec::new()

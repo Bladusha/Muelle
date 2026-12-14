@@ -5,28 +5,51 @@
 use std::{
     env, process,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
+use muelle_config::WinKeyMode;
 use muelle_shell::{launcher, search_link};
 
 /// The setting in effect, for the menu bar's button.
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static WIN_KEY_MODE: AtomicU8 = AtomicU8::new(0);
 
-/// Starts the search process as the dock starts, if search is on. A previous
-/// dock's process may still be closing; the new one waits for it.
-pub fn launch(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
-    if enabled {
+fn encode_mode(mode: WinKeyMode) -> u8 {
+    match mode {
+        WinKeyMode::CustomStart => 0,
+        WinKeyMode::Search => 1,
+        WinKeyMode::Windows => 2,
+    }
+}
+
+fn decode_mode(value: u8) -> WinKeyMode {
+    match value {
+        1 => WinKeyMode::Search,
+        2 => WinKeyMode::Windows,
+        _ => WinKeyMode::CustomStart,
+    }
+}
+
+fn worker_needed(search_enabled: bool, win_key_mode: WinKeyMode) -> bool {
+    search_enabled || win_key_mode != WinKeyMode::Windows
+}
+
+/// Starts the search process as the dock starts, if search or custom Win menu is on.
+pub fn launch(search_enabled: bool, win_key_mode: WinKeyMode) {
+    ENABLED.store(search_enabled, Ordering::Relaxed);
+    WIN_KEY_MODE.store(encode_mode(win_key_mode), Ordering::Relaxed);
+    if worker_needed(search_enabled, win_key_mode) {
         start();
     }
 }
 
 /// Starts, updates or closes the search process after the settings change.
 /// Never waits for it.
-pub fn sync(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
-    if !enabled {
+pub fn sync(search_enabled: bool, win_key_mode: WinKeyMode) {
+    ENABLED.store(search_enabled, Ordering::Relaxed);
+    WIN_KEY_MODE.store(encode_mode(win_key_mode), Ordering::Relaxed);
+    if !worker_needed(search_enabled, win_key_mode) {
         search_link::quit();
     } else if search_link::is_running() {
         search_link::reload();
@@ -54,6 +77,27 @@ pub fn open() {
     // If it stopped by itself, have it ready for next time.
     if enabled {
         start();
+    }
+}
+
+/// Dock Start button click: opens our glass Win menu, Muelle Search, or Windows Start.
+pub fn open_start() {
+    match decode_mode(WIN_KEY_MODE.load(Ordering::Relaxed)) {
+        WinKeyMode::CustomStart => {
+            if search_link::show_start() {
+                return;
+            }
+            start();
+            launcher::open_start_menu();
+        }
+        WinKeyMode::Search => {
+            if search_link::show() {
+                return;
+            }
+            start();
+            launcher::open_start_menu();
+        }
+        WinKeyMode::Windows => launcher::open_start_menu(),
     }
 }
 

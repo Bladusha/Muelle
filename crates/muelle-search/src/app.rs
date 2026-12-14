@@ -7,10 +7,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use muelle_config::{
-    Appearance, Config, Glass, Hotkey, SearchConfig, SearchMonitor, SearchStyle, SearchTheme,
+    Appearance, Config, Glass, Hotkey, Language, SearchConfig, SearchMonitor, SearchStyle,
+    SearchTheme, WinKeyMode,
 };
 use muelle_shell::power;
 use muelle_shell::search_link;
+use muelle_shell::session;
 use muelle_shell::system::{accent_color, transparency_enabled, uses_light_theme};
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -267,6 +269,13 @@ struct App {
     mirror: Option<Mirror>,
     /// Set while the Windows key opens the launcher.
     win_key: Option<WinKey>,
+    fork_win_key: Option<crate::winkey::WinKey>,
+    win_key_mode: WinKeyMode,
+    win_menu_monitor: SearchMonitor,
+    language: Language,
+    start_mode: bool,
+    start_scroll: usize,
+    start_total: usize,
 
     scale: f32,
     look: Look,
@@ -305,7 +314,7 @@ pub fn run(dock_id: u32) -> Result<()> {
 
         let config_path = muelle_config::default_path();
         let config = load(&config_path).unwrap_or_default();
-        if !config.search.enabled {
+        if !config.search.enabled && config.win_key_mode == WinKeyMode::Windows {
             return Ok(());
         }
 
@@ -378,11 +387,17 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let (content_requests, content_responses) = contents::spawn(window, WM_APP_CONTENTS);
     let (start_requests, start_views) = launch::spawn_start_reader(window, WM_APP_START);
     let strings = strings::for_language(config.language);
+    let language = config.language;
     let appearance = config.appearance;
     let tiles = chosen_tiles(&config);
     let dock_pins = config.pinned;
+    let win_key_mode = config.win_key_mode;
+    let win_menu_monitor = config.win_menu_monitor;
     let config = config.search;
     let look = look(&config, appearance, tiles);
+    let fork_win_key = (win_key_mode != WinKeyMode::Windows)
+        .then(|| crate::winkey::WinKey::watch(window))
+        .flatten();
     let history_path = config_path.with_file_name("search-history.tsv");
     let host_backdrop = init_window_style(window);
     let mut app = App {
@@ -447,6 +462,13 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         hotkey_suspended: false,
         mirror: None,
         win_key: None,
+        fork_win_key,
+        win_key_mode,
+        win_menu_monitor,
+        language,
+        start_mode: false,
+        start_scroll: 0,
+        start_total: 0,
         scale: 1.0,
         look,
         host_backdrop,
@@ -646,9 +668,17 @@ impl App {
         let strings = strings::for_language(config.language);
         let language_changed = !std::ptr::eq(strings, self.strings);
         self.strings = strings;
+        self.language = config.language;
         self.appearance = config.appearance;
         self.tiles = chosen_tiles(&config);
         self.dock_pins = config.pinned;
+        self.win_key_mode = config.win_key_mode;
+        self.win_menu_monitor = config.win_menu_monitor;
+        if self.win_key_mode == WinKeyMode::Windows {
+            self.fork_win_key = None;
+        } else if self.fork_win_key.is_none() {
+            self.fork_win_key = crate::winkey::WinKey::watch(self.window);
+        }
         self.config = config.search;
         self.sync_hotkey();
         if language_changed {
@@ -875,8 +905,163 @@ impl App {
         self.content_query = wanted;
     }
 
+    fn is_ru(&self) -> bool {
+        match self.language {
+            Language::Ru => true,
+            Language::Auto => muelle_shell::system::user_locale()
+                .is_some_and(|loc| loc.to_lowercase().starts_with("ru")),
+            _ => false,
+        }
+    }
+
+    fn start_menu_rows(&self) -> Vec<Row> {
+        let ru = self.is_ru();
+        let sec_pinned = if ru { "Закреплённые" } else { "Pinned" };
+        let sec_all = if ru { "Все приложения" } else { "All Apps" };
+        let sec_power = if ru {
+            "Система и питание"
+        } else {
+            "System & Power"
+        };
+
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+
+        // 1. Pinned apps from Dock config, matched against indexed apps when available.
+        for pin in &self.dock_pins {
+            let pin_lower = pin.to_lowercase();
+            let pin_stem = Path::new(pin)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let matched = self.apps.iter().find(|entry| {
+                entry.kind == Kind::App
+                    && (entry.target.to_lowercase() == pin_lower
+                        || (!pin_stem.is_empty()
+                            && Path::new(&entry.target)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|s| s.eq_ignore_ascii_case(&pin_stem))))
+            });
+            let entry = if let Some(found) = matched {
+                found.clone()
+            } else {
+                let fallback = Path::new(pin)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(pin.as_str());
+                let pretty = fallback
+                    .split(['-', '_', '.'])
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        let mut chars = p.chars();
+                        match chars.next() {
+                            Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Entry::new(Kind::App, if pretty.is_empty() { pin.clone() } else { pretty }, pin.clone())
+            };
+            if seen.insert(entry.target.to_lowercase()) {
+                rows.push(Row {
+                    section: sec_pinned,
+                    entry,
+                    badge: None,
+                });
+            }
+        }
+
+        // 2. All installed apps sorted alphabetically (deduplicated from pinned).
+        let mut all_apps: Vec<&Entry> = self
+            .apps
+            .iter()
+            .filter(|entry| {
+                entry.kind == Kind::App && !seen.contains(&entry.target.to_lowercase())
+            })
+            .collect();
+        all_apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        for app in all_apps {
+            if seen.insert(app.target.to_lowercase()) {
+                rows.push(Row {
+                    section: sec_all,
+                    entry: app.clone(),
+                    badge: None,
+                });
+            }
+        }
+
+        // 3. System & Power quick actions.
+        let actions = [
+            (
+                if ru { "Настройки Muelle" } else { "Muelle Settings" },
+                index::OWN_SETTINGS,
+            ),
+            (
+                if ru { "Параметры Windows" } else { "Windows Settings" },
+                "ms-settings:",
+            ),
+            (
+                if ru { "Заблокировать" } else { "Lock" },
+                "muelle-power:lock",
+            ),
+            (
+                if ru { "Спящий режим" } else { "Sleep" },
+                "muelle-power:sleep",
+            ),
+            (
+                if ru { "Перезагрузка" } else { "Restart" },
+                "muelle-power:restart",
+            ),
+            (
+                if ru { "Завершение работы" } else { "Shut Down" },
+                "muelle-power:shutdown",
+            ),
+        ];
+        for (name, target) in actions {
+            rows.push(Row {
+                section: sec_power,
+                entry: Entry::new(Kind::Setting, name, target),
+                badge: None,
+            });
+        }
+
+        rows
+    }
+
     /// Builds the result list from everything gathered so far.
     fn compose(&mut self) {
+        if self.start_mode && self.field.text().trim().is_empty() {
+            self.look.headers = true;
+            let all = self.start_menu_rows();
+            self.start_total = all.len();
+            let visible = self.max_rows.max(8);
+            let max_scroll = all.len().saturating_sub(visible);
+            self.start_scroll = self.start_scroll.min(max_scroll);
+            self.rows = all
+                .into_iter()
+                .skip(self.start_scroll)
+                .take(visible)
+                .collect();
+            if self.icons_requested.len() > ICON_CACHE_LIMIT {
+                self.icons_requested.clear();
+                self.renderer.clear_icons();
+            }
+            for row in &self.rows {
+                let entry = &row.entry;
+                if matches!(entry.kind, Kind::App | Kind::Folder | Kind::File)
+                    && self.icons_requested.insert(entry.target.clone())
+                {
+                    let _ = self.icon_requests.send(entry.target.clone());
+                }
+            }
+            return;
+        }
+        self.look.headers = self.config.headers;
+        self.start_total = 0;
         let extras = Extras {
             definition: self.definition.as_ref(),
             has_dictionary: self.dictionary_worker.is_some(),
@@ -970,7 +1155,10 @@ impl App {
         }
         self.only = None;
         self.launch = None;
-        if self.config.keep_query && !launcher {
+        if self.start_mode {
+            self.field.clear();
+            self.start_scroll = 0;
+        } else if self.config.keep_query && !launcher {
             self.field.select_all();
         } else {
             self.field.clear();
@@ -984,9 +1172,14 @@ impl App {
             ..Default::default()
         };
         let (mut dpi_x, mut dpi_y) = (96, 96);
+        let chosen_monitor = if self.start_mode {
+            self.win_menu_monitor
+        } else {
+            self.config.monitor
+        };
         unsafe {
             let _ = GetCursorPos(&mut cursor);
-            let monitor = match self.config.monitor {
+            let monitor = match chosen_monitor {
                 SearchMonitor::Mouse => MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
                 SearchMonitor::Active => {
                     MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
@@ -1073,6 +1266,19 @@ impl App {
 
     fn scroll(&mut self, distance: f32) -> Action {
         self.ensure_search_current();
+        if self.start_mode && self.field.text().trim().is_empty() && self.start_total > 0 {
+            let visible = self.max_rows.max(8);
+            let max_scroll = self.start_total.saturating_sub(visible);
+            let delta = if distance > 0.0 { 2isize } else if distance < 0.0 { -2isize } else { 0 };
+            let next = (self.start_scroll as isize + delta).clamp(0, max_scroll as isize) as usize;
+            if next != self.start_scroll {
+                self.start_scroll = next;
+                self.compose();
+                self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+                return Action::Refresh;
+            }
+            return Action::None;
+        }
         let limit = (self.renderer.definition_height() - self.panel_height()).max(0.0);
         self.panel_scroll = (self.panel_scroll + distance).clamp(0.0, limit);
         Action::Redraw
@@ -1150,6 +1356,26 @@ impl App {
                 self.field.clear();
                 return Action::OpenSettings;
             }
+            Kind::Setting if entry.target == "muelle-power:lock" => {
+                self.field.clear();
+                let _ = session::lock();
+                return Action::Hide;
+            }
+            Kind::Setting if entry.target == "muelle-power:sleep" => {
+                self.field.clear();
+                let _ = session::sleep();
+                return Action::Hide;
+            }
+            Kind::Setting if entry.target == "muelle-power:restart" => {
+                self.field.clear();
+                let _ = session::restart();
+                return Action::Hide;
+            }
+            Kind::Setting if entry.target == "muelle-power:shutdown" => {
+                self.field.clear();
+                let _ = session::shut_down();
+                return Action::Hide;
+            }
             _ => {}
         }
         if self.config.learn && !matches!(entry.kind, Kind::Url | Kind::Web) {
@@ -1175,9 +1401,26 @@ impl App {
     fn move_selection(&mut self, step: isize) -> Action {
         self.ensure_search_current();
         let count = self.rows.len() as isize;
-        if count > 0 {
-            self.selected = (self.selected as isize + step).rem_euclid(count) as usize;
+        if count == 0 {
+            return Action::None;
         }
+        if self.start_mode && self.field.text().trim().is_empty() && self.start_total > self.rows.len() {
+            let visible = self.rows.len();
+            let max_scroll = self.start_total.saturating_sub(visible);
+            if step > 0 && self.selected + 1 >= visible && self.start_scroll < max_scroll {
+                self.start_scroll += 1;
+                self.compose();
+                self.selected = self.rows.len().saturating_sub(1);
+                return Action::Refresh;
+            }
+            if step < 0 && self.selected == 0 && self.start_scroll > 0 {
+                self.start_scroll -= 1;
+                self.compose();
+                self.selected = 0;
+                return Action::Refresh;
+            }
+        }
+        self.selected = (self.selected as isize + step).rem_euclid(count) as usize;
         Action::Redraw
     }
 
@@ -1557,7 +1800,7 @@ fn reload(window: HWND) {
     let Some(config) = load(&path) else {
         return;
     };
-    if !config.search.enabled {
+    if !config.search.enabled && config.win_key_mode == WinKeyMode::Windows {
         // SAFETY: Destroying our own window, with the state not borrowed.
         unsafe {
             let _ = DestroyWindow(window);
@@ -1570,6 +1813,9 @@ fn reload(window: HWND) {
         let same = config.search == app.config
             && config.appearance == app.appearance
             && chosen_tiles(&config) == app.tiles
+            && config.win_key_mode == app.win_key_mode
+            && config.win_menu_monitor == app.win_menu_monitor
+            && config.pinned == app.dock_pins
             && std::ptr::eq(strings::for_language(config.language), app.strings)
             && app.hotkey.is_some() == app.config.spotlight();
         if !same {
@@ -1744,10 +1990,24 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         WM_HOTKEY | search_link::HOTKEY => {
             let open =
                 unsafe { IsWindowVisible(window).as_bool() && GetForegroundWindow() == window };
-            if open { Action::Hide } else { opening() }
+            if open {
+                Action::Hide
+            } else {
+                let _ = with_app(|app| {
+                    app.start_mode = false;
+                    app.start_scroll = 0;
+                });
+                opening()
+            }
         }
         // Requests from the dock and from Settings.
-        search_link::SHOW => opening(),
+        search_link::SHOW => {
+            let _ = with_app(|app| {
+                app.start_mode = false;
+                app.start_scroll = 0;
+            });
+            opening()
+        }
         search_link::SHOW_LAUNCHPAD => {
             // SAFETY: A query on our own window.
             let visible = unsafe { IsWindowVisible(window).as_bool() };
@@ -1755,6 +2015,19 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
                 Action::Hide
             } else {
                 Action::Launch
+            }
+        }
+        search_link::SHOW_START => {
+            let open =
+                unsafe { IsWindowVisible(window).as_bool() && GetForegroundWindow() == window };
+            if open {
+                Action::Hide
+            } else {
+                let _ = with_app(|app| {
+                    app.start_mode = app.win_key_mode == WinKeyMode::CustomStart;
+                    app.start_scroll = 0;
+                });
+                Action::Show
             }
         }
         search_link::RELOAD => {

@@ -173,7 +173,7 @@ impl DockMirror {
         place(self.input, input_zone, visible)
     }
 
-    pub(super) fn render(&mut self) -> Result<()> {
+    pub(super) fn render(&mut self, show_labels: bool, wave: crate::scene::WaveConfig) -> Result<()> {
         let Some(stage) = &mut self.stage else {
             return Ok(());
         };
@@ -199,6 +199,8 @@ impl DockMirror {
             target: None,
             slide: self.slide.value,
             snap: at_rest,
+            show_labels,
+            wave,
         })
     }
 }
@@ -231,8 +233,8 @@ impl App {
         }
         // Turning mirrors on need not change the primary scene key. A local
         // primary Dock may never have requested the other displays' icons.
-        if self.config.dock_apps == muelle_config::DockApps::Display
-            && let Some((scale, look, wanted, edge)) = self.assets_for
+        if self.tracks_display_apps()
+            && let Some((scale, look, wanted, edge, _)) = self.assets_for
         {
             self.prepare_assets(wanted, scale, look, edge);
         }
@@ -243,8 +245,15 @@ impl App {
             .collect();
         let others: Vec<Monitor> = connected
             .into_iter()
+            .filter(|d| {
+                d.monitor.screen != primary_screen
+                    && !self
+                        .config
+                        .dock_disabled_displays
+                        .iter()
+                        .any(|id| id == &d.id)
+            })
             .map(|d| d.monitor)
-            .filter(|m| m.screen != primary_screen)
             .collect();
         self.dock_mirrors
             .retain(|mirror| others.iter().any(|m| m.screen == mirror.screen));
@@ -275,6 +284,9 @@ impl App {
 
     fn refresh_dock_mirror(&mut self, index: usize, monitor: Monitor) -> Result<()> {
         let edge = self.position_on(monitor.screen);
+        let icon_size = self.icon_size_on(monitor.screen);
+        let max_scale = self.max_scale_on(monitor.screen);
+        let magnify_range = self.config.dock_magnify_range.clamp(15, 60);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -287,15 +299,35 @@ impl App {
             // Its reserved strip follows hiding: rebuilt when that changes.
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
-            icon_size: self.config.icon_size,
+            icon_size,
             density: self.config.dock_density,
-            max_scale: self.config.max_scale(),
+            max_scale,
+            magnify_range,
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
             weather_compact: false,
             tiles: self.icon_tiles(),
             entries: self.entries_on_display(monitor.screen),
         };
+        if key.entries.is_empty() {
+            let mirror = &mut self.dock_mirrors[index];
+            mirror.stage = None;
+            mirror.hovering = false;
+            mirror.hovered = None;
+            mirror.amount.value = 0.0;
+            mirror.amount.target = 0.0;
+            let _ = place(mirror.visual, &RECT::default(), false);
+            let _ = place(mirror.input, &RECT::default(), false);
+            if let Some(appbar) = &mut mirror.appbar {
+                let side = match edge {
+                    DockEdge::Bottom => Edge::Bottom,
+                    DockEdge::Left => Edge::Left,
+                    DockEdge::Right => Edge::Right,
+                };
+                appbar.reserve(side, monitor.screen, 0);
+            }
+            return Ok(());
+        }
         if self.dock_mirrors[index]
             .stage
             .as_ref()
@@ -329,9 +361,10 @@ impl App {
         let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
         let mut dock = layout(&kinds, &metrics);
         let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
+        let range_icons = self.magnify_range_icons();
         let spread = if edge.is_vertical() {
             Magnifier {
-                range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+                range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
             }
             .max_growth()
@@ -348,7 +381,7 @@ impl App {
         dock.height = dock.height.round();
 
         let magnifier = Magnifier {
-            range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+            range: range_icons * (metrics.icon + metrics.gap),
             max_scale,
         };
         let side_growth = (magnifier.max_growth() / 2.0).ceil();
@@ -399,7 +432,14 @@ impl App {
         } else {
             px(LABEL_ROOM)
         };
-        let (room_x, room_top) = (room + side_growth, rise + label_room);
+        let wave_extra = if self.config.dock_wave_background {
+            let factor =
+                (self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0 - 1.0).max(0.0);
+            (rise * factor).ceil() + px(12.0)
+        } else {
+            0.0
+        };
+        let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
         let window_zone = zone(room_x, room_top, room_x, room.max(margin));
         let window_frame = DockFrame::new(
             edge,
@@ -411,7 +451,7 @@ impl App {
         );
         let primary_matches = self
             .assets_for
-            .is_some_and(|(asset_scale, _, _, asset_edge)| {
+            .is_some_and(|(asset_scale, _, _, asset_edge, _)| {
                 asset_edge == edge && (asset_scale - scale).abs() < 0.01
             });
         let custom_labels: Vec<Option<crate::gfx::LabelBrush>> = if primary_matches {
@@ -512,12 +552,14 @@ impl App {
             clock_place: None,
             layout: dock,
         };
+        let show_labels = self.config.show_labels;
+        let wave = self.wave_config();
         let mirror = &mut self.dock_mirrors[index];
         mirror.target.SetRoot(&stage.scene.root)?;
         mirror.stage = Some(stage);
         mirror.fullscreen = tracker::foreground_is_fullscreen(screen);
         mirror.place_windows()?;
-        mirror.render()?;
+        mirror.render(show_labels, wave)?;
         if let Some(appbar) = &mut mirror.appbar {
             let side = match edge {
                 DockEdge::Bottom => Edge::Bottom,
@@ -530,8 +572,10 @@ impl App {
     }
 
     pub(super) fn render_dock_mirrors(&mut self) -> Result<()> {
+        let show_labels = self.config.show_labels;
+        let wave = self.wave_config();
         for mirror in &mut self.dock_mirrors {
-            mirror.render()?;
+            mirror.render(show_labels, wave)?;
         }
         Ok(())
     }
@@ -577,6 +621,8 @@ impl App {
     }
 
     fn mirror_mouse_move(&mut self, hwnd: HWND) -> Result<()> {
+        let show_labels = self.config.show_labels;
+        let wave = self.wave_config();
         let Some(index) = self.dock_mirrors.iter().position(|m| m.input == hwnd) else {
             return Ok(());
         };
@@ -612,12 +658,14 @@ impl App {
         if !was_hovering {
             mirror.place_windows()?;
         }
-        mirror.render()?;
+        mirror.render(show_labels, wave)?;
         self.last_frame = Instant::now();
         Ok(())
     }
 
     fn mirror_mouse_leave(&mut self, hwnd: HWND) -> Result<()> {
+        let show_labels = self.config.show_labels;
+        let wave = self.wave_config();
         let Some(index) = self.dock_mirrors.iter().position(|m| m.input == hwnd) else {
             return Ok(());
         };
@@ -628,7 +676,7 @@ impl App {
         mirror.hovering = false;
         mirror.amount.target = 0.0;
         mirror.place_windows()?;
-        mirror.render()?;
+        mirror.render(show_labels, wave)?;
         self.last_frame = Instant::now();
         if self.config.hides_automatically() {
             // SAFETY: Timer on the main Dock's window, whose expiry decides

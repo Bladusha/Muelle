@@ -323,7 +323,7 @@ impl MenuBar {
     pub fn tint_row(&self, screen: RECT, scale: f32) -> Option<i32> {
         self.panel
             .is_none()
-            .then(|| screen.top + Self::strip_height(scale) + 2)
+            .then(|| screen.top + self.current_strip_height(scale) + 2)
     }
 
     /// Takes `color`, read from the window `source`; `None` returns the bar
@@ -347,6 +347,14 @@ impl MenuBar {
     /// primary display unless it hides itself. A side dock starts below it.
     pub fn strip_height(scale: f32) -> i32 {
         (HEIGHT * scale).round() as i32
+    }
+
+    pub fn strip_height_for(height: u32, scale: f32) -> i32 {
+        (height.clamp(22, 44) as f32 * scale).round() as i32
+    }
+
+    pub fn current_strip_height(&self, scale: f32) -> i32 {
+        Self::strip_height_for(self.widgets.bar_height, scale)
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
