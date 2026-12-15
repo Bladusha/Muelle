@@ -260,7 +260,12 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     let fills = theme.fills(&gfx)?;
                     let backdrops = fills
                         .iter()
-                        .filter(|brush| brush.cast::<CompositionBackdropBrush>().is_ok())
+                        .filter(|brush| {
+                            brush.cast::<CompositionBackdropBrush>().is_ok()
+                                || brush
+                                    .cast::<windows::UI::Composition::CompositionEffectBrush>()
+                                    .is_ok()
+                        })
                         .count();
                     assert_eq!(backdrops, usize::from(backdrop));
                     let tint = fills[usize::from(backdrop)]
@@ -295,9 +300,13 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     assert_eq!(
                         brushes
                             .iter()
-                            .filter(|b| b.cast::<CompositionBackdropBrush>().is_ok())
+                            .filter(|b| {
+                                b.cast::<CompositionBackdropBrush>().is_ok()
+                                    || b.cast::<windows::UI::Composition::CompositionEffectBrush>()
+                                        .is_ok()
+                            })
                             .count(),
-                        usize::from(backdrop),
+                        usize::from(backdrop) + usize::from(theme.noise_opacity() > 0.01),
                         "real panels must use the native backdrop only when Windows allows it"
                     );
                     let tints: Vec<_> = brushes
@@ -308,7 +317,10 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     assert_eq!(tints[0].Color()?, theme.panel_tint);
                     assert_eq!(
                         brushes.len(),
-                        usize::from(backdrop) + 1 + 2 * usize::from(lens)
+                        usize::from(backdrop)
+                            + 1
+                            + 2 * usize::from(lens)
+                            + usize::from(theme.noise_opacity() > 0.01)
                     );
                 }
             }

@@ -278,6 +278,7 @@ pub fn run() -> Result<()> {
         strings::set_language(config.language);
         crate::appearance::set(config.appearance);
         crate::appearance::set_menu_bar(config.menu_bar_appearance);
+        crate::appearance::set_glass(config.glass.clone());
         let roster = roster_from(&config);
         let auto_hide = config.auto_hide;
         let slide_omega = config.dock_auto_hide_speed.omega();

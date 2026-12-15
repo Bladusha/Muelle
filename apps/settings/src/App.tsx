@@ -11,6 +11,8 @@ import {
   type DockDisplayContent,
   type DockAutoHideSpeed,
   type DockHidingMode,
+  type GlassStyle,
+  DEFAULT_GLASS,
   type IconStyle,
   type StartIconStyle,
   type GenieSpeed,
@@ -621,6 +623,200 @@ export function App() {
                   </Row>
                 ) : null}
               </Card>
+              {(() => {
+                const glass: GlassStyle = { ...DEFAULT_GLASS, ...(config.glass ?? {}) };
+                const updateGlass = (patch: Partial<GlassStyle>) =>
+                  update({ glass: { ...glass, ...patch } });
+                return (
+                  <>
+                    <Card title={isRu ? "Стекло (едино для всех меню)" : "Glass Material (Unified Across All Menus)"}>
+                      <p className="card-note">
+                        {isRu
+                          ? "Применяется сразу ко всем стеклянным элементам: док-бар, верхняя панель, поиск, меню и всплывающие окна."
+                          : "Applies uniformly to Dock, Menu Bar, Search/Start, Context Menus, and Popups."}
+                      </p>
+                      <Row
+                        label={isRu ? "Сила размытия (Gaussian Blur)" : "Gaussian blur radius"}
+                        hint={isRu ? "Глубина размытия фона под стеклом на GPU" : "GPU-accelerated backdrop blur radius"}
+                      >
+                        <Slider
+                          label="Gaussian blur radius"
+                          value={glass.blurRadius}
+                          min={0}
+                          max={60}
+                          unit="px"
+                          onChange={(blurRadius) => updateGlass({ blurRadius })}
+                        />
+                      </Row>
+                      <Row
+                        label={isRu ? "Насыщенность фона (Saturation)" : "Backdrop saturation"}
+                        hint={isRu ? "Сочность цветов за стеклом (100% — естественно, 125% — как в macOS)" : "Color richness behind the glass (100% neutral, 125% vivid)"}
+                      >
+                        <Slider
+                          label="Backdrop saturation"
+                          value={glass.saturation}
+                          min={0}
+                          max={200}
+                          unit="%"
+                          onChange={(saturation) => updateGlass({ saturation })}
+                        />
+                      </Row>
+                      <Row
+                        label={isRu ? "Своя прозрачность подложки" : "Custom tint opacity"}
+                        hint={isRu ? "Переопределить плотность стекла для всех меню" : "Override glass tint opacity across all menus"}
+                      >
+                        <Toggle
+                          label="Custom tint opacity"
+                          checked={glass.tintOpacity != null}
+                          onChange={(on) => updateGlass({ tintOpacity: on ? 32 : null })}
+                        />
+                      </Row>
+                      <SubRow label={isRu ? "Плотность подложки" : "Tint opacity"} open={glass.tintOpacity != null}>
+                        <Slider
+                          label="Tint opacity"
+                          value={glass.tintOpacity ?? 32}
+                          min={0}
+                          max={100}
+                          unit="%"
+                          onChange={(tintOpacity) => updateGlass({ tintOpacity })}
+                        />
+                      </SubRow>
+                      <Row
+                        label={isRu ? "Свой оттенок стекла" : "Custom tint color"}
+                        hint={isRu ? "Единый цветовой оттенок стекла вместо стандартной палитры темы" : "Unified glass tint color overriding theme palette"}
+                      >
+                        <Toggle
+                          label="Custom tint color"
+                          checked={glass.tintColor != null}
+                          onChange={(on) => updateGlass({ tintColor: on ? "#1c222e" : null })}
+                        />
+                      </Row>
+                      <SubRow label={isRu ? "Цвет оттенка" : "Tint color"} open={glass.tintColor != null}>
+                        <div className="push-group" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <input
+                            type="color"
+                            aria-label="Unified glass tint color"
+                            value={glass.tintColor ?? "#1c222e"}
+                            onChange={(e) => updateGlass({ tintColor: e.target.value })}
+                            style={{ width: 32, height: 26, border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+                          />
+                          <span className="row-hint" style={{ fontFamily: "monospace" }}>
+                            {glass.tintColor ?? "#1c222e"}
+                          </span>
+                          <button type="button" className="push" onClick={() => updateGlass({ tintColor: null })}>
+                            {isRu ? "Сброс" : "Reset"}
+                          </button>
+                        </div>
+                      </SubRow>
+                      <Row
+                        label={isRu ? "Текстура матового стекла (Acrylic Noise)" : "Frosted grain noise"}
+                        hint={isRu ? "Микрозернистость матового стекла в масштабе 1:1 к пикселям экрана" : "1:1 physical-pixel frosted Acrylic micro-grain texture"}
+                      >
+                        <Slider
+                          label="Frosted grain noise"
+                          value={glass.noise}
+                          min={0}
+                          max={100}
+                          unit="%"
+                          onChange={(noise) => updateGlass({ noise })}
+                        />
+                      </Row>
+                      <Row
+                        label={isRu ? "Блик и линзовое отражение (Sheen)" : "Specular sheen"}
+                        hint={isRu ? "Яркость верхнего блика и стеклянной линзы (100% — по умолчанию)" : "Top specular highlight & lens coating intensity"}
+                      >
+                        <Slider
+                          label="Specular sheen"
+                          value={glass.sheen}
+                          min={0}
+                          max={200}
+                          unit="%"
+                          onChange={(sheen) => updateGlass({ sheen })}
+                        />
+                      </Row>
+                    </Card>
+                    <Card title={isRu ? "Обводка и кант (едино для всех меню)" : "Border & Rim (Unified Across All Menus)"}>
+                      <Row
+                        label={isRu ? "Показывать обводку стекла" : "Show glass border"}
+                        hint={isRu ? "Контурная обводка вокруг дока, контекстных меню, поиска и островов" : "Outline rim around dock, menus, search, and islands"}
+                      >
+                        <Toggle
+                          label="Show glass border"
+                          checked={glass.borderEnabled}
+                          onChange={(borderEnabled) => updateGlass({ borderEnabled })}
+                        />
+                      </Row>
+                      <SubRow
+                        label={isRu ? "Толщина обводки" : "Border thickness"}
+                        hint={`${(glass.borderWidth / 10).toFixed(1)} px`}
+                        open={glass.borderEnabled}
+                      >
+                        <Slider
+                          label="Border thickness"
+                          value={glass.borderWidth}
+                          min={5}
+                          max={30}
+                          unit=""
+                          onChange={(borderWidth) => updateGlass({ borderWidth })}
+                        />
+                      </SubRow>
+                      <SubRow label={isRu ? "Яркость обводки" : "Border brightness"} open={glass.borderEnabled}>
+                        <Slider
+                          label="Border brightness"
+                          value={glass.borderOpacity}
+                          min={0}
+                          max={200}
+                          unit="%"
+                          onChange={(borderOpacity) => updateGlass({ borderOpacity })}
+                        />
+                      </SubRow>
+                      <SubRow label={isRu ? "Свой цвет обводки" : "Custom border color"} open={glass.borderEnabled}>
+                        <div className="push-group" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <Toggle
+                            label="Custom border color"
+                            checked={glass.borderColor != null}
+                            onChange={(on) => updateGlass({ borderColor: on ? "#ffffff" : null })}
+                          />
+                          {glass.borderColor != null ? (
+                            <>
+                              <input
+                                type="color"
+                                aria-label="Unified border color"
+                                value={glass.borderColor}
+                                onChange={(e) => updateGlass({ borderColor: e.target.value })}
+                                style={{ width: 32, height: 26, border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+                              />
+                              <button type="button" className="push" onClick={() => updateGlass({ borderColor: null })}>
+                                {isRu ? "Сброс" : "Reset"}
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </SubRow>
+                      <SubRow
+                        label={isRu ? "Объёмный блик канта (Specular Rim)" : "Directional specular rim"}
+                        hint={isRu ? "Градиент света от верхнего угла к нижнему, вместо равномерного контура" : "Directional light falloff along the rim instead of flat stroke"}
+                        open={glass.borderEnabled}
+                      >
+                        <Toggle
+                          label="Directional specular rim"
+                          checked={glass.borderSpecular}
+                          onChange={(borderSpecular) => updateGlass({ borderSpecular })}
+                        />
+                      </SubRow>
+                      <Row label={isRu ? "Сбросить настройки стекла и обводки" : "Reset glass & border"}>
+                        <button
+                          type="button"
+                          className="push"
+                          onClick={() => update({ glass: { ...DEFAULT_GLASS } })}
+                        >
+                          {isRu ? "Сбросить" : "Reset"}
+                        </button>
+                      </Row>
+                    </Card>
+                  </>
+                );
+              })()}
               <WallpaperGallery texts={t} onApplied={(image) => {
                 wallpaperRevision.current += 1;
                 setWallpaper(image);

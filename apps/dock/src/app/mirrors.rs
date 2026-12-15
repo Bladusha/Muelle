@@ -295,6 +295,7 @@ impl App {
             top_inset: self.menu_bar_inset(monitor.screen, edge),
             scale: monitor.scale,
             look: crate::appearance::current(),
+            glass: crate::appearance::glass(),
             bin_full: self.bin_full,
             // Its reserved strip follows hiding: rebuilt when that changes.
             auto_hide: self.config.auto_hide,

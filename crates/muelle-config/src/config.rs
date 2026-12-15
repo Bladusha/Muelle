@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Appearance, ClockFormat, DOCK_EDGE_GAP_RANGE, DOCK_WINDOW_GAP_RANGE, DockApps,
     DockAutoHideSpeed, DockDensity, DockDisplayContent, DockGroup, DockPosition, DockWidget,
-    GenieSpeed, ICON_SIZE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle,
+    GenieSpeed, GlassStyle, ICON_SIZE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle,
     MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE, MascotCharacter, MenuBarIcon, MenuBarInk,
     PinnedFolder, PlayerStyle, SearchConfig, SearchMonitor, StartIconStyle, UsageGauge,
     UsageGrouping, WeatherCity, WeatherLocation, WeatherLocationMode, WeatherStyle,
@@ -326,6 +326,8 @@ pub struct Config {
     /// A theme of its own for the menu bar and its menus and panels (issue
     /// #54). `None`, the default, gives it the dock's `appearance`.
     pub menu_bar_appearance: Option<Appearance>,
+    /// Unified glass and border customization across all glass surfaces.
+    pub glass: GlassStyle,
     /// A folder shown at the right of the dock whose contents open as a
     /// menu, with a submenu for each folder inside, like a Windows 10 taskbar
     /// toolbar. Only one: the user arranges the folder as they like.
@@ -491,6 +493,7 @@ impl Config {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
+        self.glass = self.glass.sanitized();
         self.dock_wave_strength = self.dock_wave_strength.clamp(0, 150);
         self.dock_wave_spread = self.dock_wave_spread.clamp(50, 180);
         self.dock_magnify_range = self.dock_magnify_range.clamp(15, 60);
@@ -688,6 +691,7 @@ impl Default for Config {
             language: Language::Auto,
             appearance: Appearance::Auto,
             menu_bar_appearance: None,
+            glass: GlassStyle::default(),
             shortcuts_folder: None,
             pinned_folders: Vec::new(),
             search: SearchConfig::default(),

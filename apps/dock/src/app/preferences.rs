@@ -210,7 +210,8 @@ impl App {
             return self.refresh_dock();
         }
         let appearance_changed = config.appearance != self.config.appearance
-            || config.menu_bar_appearance != self.config.menu_bar_appearance;
+            || config.menu_bar_appearance != self.config.menu_bar_appearance
+            || config.glass != self.config.glass;
         self.stop_mascot();
         if config.language != self.config.language {
             strings::set_language(config.language);
@@ -220,6 +221,7 @@ impl App {
         // The dock and the menu bar key their looks on it: `refresh` redraws both.
         crate::appearance::set(config.appearance);
         crate::appearance::set_menu_bar(config.menu_bar_appearance);
+        crate::appearance::set_glass(config.glass.clone());
         if !config.genie {
             self.restore_transitions();
             self.snapshots.clear();
@@ -231,6 +233,7 @@ impl App {
         // The search window shares the theme and the language.
         let search_changed = config.search != self.config.search
             || config.appearance != self.config.appearance
+            || config.glass != self.config.glass
             || config.language != self.config.language
             || config.win_key_mode != self.config.win_key_mode
             || config.win_menu_monitor != self.config.win_menu_monitor
@@ -473,6 +476,7 @@ impl App {
             show_hidden_icons: self.config.menu_bar_show_hidden_icons,
             show_task_view: self.config.menu_bar_show_task_view,
             show_widgets: self.config.menu_bar_show_widgets,
+            glass: self.config.glass.clone(),
         };
         if !self.config.menu_bar {
             self.menubar = None;
@@ -482,7 +486,7 @@ impl App {
                 self.config.ai_usage,
                 self.config.menu_bar_music,
                 self.config.menu_bar_auto_hide,
-                widgets,
+                widgets.clone(),
             )
             .inspect_err(|error| eprintln!("muelle: barra superior: {error:#}"))
             .ok();

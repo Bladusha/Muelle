@@ -46,10 +46,13 @@ impl Gfx {
         let mut refreshed = 0;
         if let Ok(sprite) = root.cast::<SpriteVisual>()
             && let Ok(brush) = sprite.Brush()
-            && brush.cast::<CompositionBackdropBrush>().is_ok()
         {
-            sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
-            refreshed += 1;
+            if brush.cast::<CompositionBackdropBrush>().is_ok() {
+                sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
+                refreshed += 1;
+            } else if muelle_shell::glass_fx::refresh_backdrop_brush(&self.compositor, &brush)? {
+                refreshed += 1;
+            }
         }
         for child in root.Children()? {
             if let Ok(container) = child.cast::<ContainerVisual>() {

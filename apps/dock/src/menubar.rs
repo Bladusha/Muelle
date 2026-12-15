@@ -266,7 +266,7 @@ enum Action {
     SystemMonitor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuBarWidgets {
     pub island_style: IslandStyle,
     /// Expand the music or AI usage island on hover (`Config::menu_bar_island_hover_expand`).
@@ -331,6 +331,7 @@ pub struct MenuBarWidgets {
     pub show_hidden_icons: bool,
     pub show_task_view: bool,
     pub show_widgets: bool,
+    pub glass: muelle_config::GlassStyle,
 }
 
 impl Default for MenuBarWidgets {
@@ -385,6 +386,7 @@ impl Default for MenuBarWidgets {
             show_hidden_icons: true,
             show_task_view: true,
             show_widgets: true,
+            glass: muelle_config::GlassStyle::default(),
         }
     }
 }

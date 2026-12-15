@@ -308,7 +308,36 @@ export interface Config {
   menuBarShowHiddenIcons?: boolean;
   menuBarShowTaskView?: boolean;
   menuBarShowWidgets?: boolean;
+  glass?: GlassStyle;
 }
+
+export interface GlassStyle {
+  blurRadius: number;
+  saturation: number;
+  tintOpacity: number | null;
+  tintColor: string | null;
+  noise: number;
+  sheen: number;
+  borderEnabled: boolean;
+  borderWidth: number;
+  borderOpacity: number;
+  borderColor: string | null;
+  borderSpecular: boolean;
+}
+
+export const DEFAULT_GLASS: GlassStyle = {
+  blurRadius: 24,
+  saturation: 125,
+  tintOpacity: null,
+  tintColor: null,
+  noise: 18,
+  sheen: 100,
+  borderEnabled: true,
+  borderWidth: 10,
+  borderOpacity: 100,
+  borderColor: null,
+  borderSpecular: true,
+};
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;

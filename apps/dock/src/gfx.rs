@@ -41,6 +41,8 @@ pub enum TransportGlyph {
     Next,
 }
 
+use std::cell::RefCell;
+
 use anyhow::{Context, Result};
 use muelle_core::frame::DockEdge;
 use muelle_shell::{icons::IconImage, system::icon_font};
@@ -50,8 +52,8 @@ use windows::{
     UI::{
         Color,
         Composition::{
-            CompositionDrawingSurface, CompositionGraphicsDevice, CompositionSurfaceBrush,
-            Compositor,
+            CompositionBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
+            CompositionSurfaceBrush, Compositor,
         },
     },
     Win32::{
@@ -180,10 +182,27 @@ pub struct Gfx {
     // Surfaces depend on this device, so it must outlive them.
     _d2d: ID2D1Device,
     dwrite: IDWriteFactory,
+    noise_brush: RefCell<Option<CompositionBrush>>,
     on_error: Option<fn(&anyhow::Error)>,
 }
 
 impl Gfx {
+    pub fn frosted_noise_brush(&self) -> Result<CompositionBrush> {
+        if let Some(cached) = self.noise_brush.borrow().as_ref() {
+            return Ok(cached.clone());
+        }
+        let img = IconImage {
+            width: 128,
+            height: 128,
+            bgra: muelle_shell::glass_fx::noise_tile_bgra(128),
+        };
+        let surface = self.image_surface(&img)?;
+        let sb = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        let brush = muelle_shell::glass_fx::create_tiled_noise_brush(&self.compositor, &sb)?;
+        *self.noise_brush.borrow_mut() = Some(brush.clone());
+        Ok(brush)
+    }
+
     pub fn d2d_factory(&self) -> Result<ID2D1Factory> {
         // SAFETY: `_d2d` is live for the lifetime of `Gfx`.
         Ok(unsafe { self._d2d.GetFactory()? })
@@ -242,6 +261,7 @@ impl Gfx {
                 DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                     .context("inicio gráfico: crear DirectWrite")?
             },
+            noise_brush: RefCell::new(None),
             on_error: None,
         })
     }

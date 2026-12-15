@@ -12,6 +12,7 @@ pub mod end_task;
 pub mod file_manager;
 pub mod files;
 pub mod folder;
+pub mod glass_fx;
 pub mod icon_cache;
 pub mod icons;
 pub mod imagery;

@@ -476,7 +476,7 @@ impl MenuBar {
             }) {
                 continue;
             }
-            let mut bar = Self::create_mirror(gfx, display, self.hide_setting, self.widgets)?;
+            let mut bar = Self::create_mirror(gfx, display, self.hide_setting, self.widgets.clone())?;
             bar.set_smart_hide(self.smart)?;
             bar.set_clock_target(self.clock_target.as_deref());
             bar.visible = self.visible;
@@ -844,7 +844,7 @@ impl MenuBar {
 
     pub fn set_widgets(&mut self, gfx: &Gfx, widgets: MenuBarWidgets) -> Result<()> {
         for mirror in &mut self.mirrors {
-            mirror.set_widgets(gfx, widgets)?;
+            mirror.set_widgets(gfx, widgets.clone())?;
         }
         if self.widgets == widgets {
             return Ok(());

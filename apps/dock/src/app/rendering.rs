@@ -232,6 +232,7 @@ impl App {
             top_inset: self.menu_bar_inset(monitor.screen, edge),
             scale: monitor.scale,
             look: crate::appearance::current(),
+            glass: crate::appearance::glass(),
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,

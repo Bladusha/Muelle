@@ -192,7 +192,7 @@ impl MenuBar {
                 X: width,
                 Y: height,
             })?;
-            fill.SetBrush(&c.CreateHostBackdropBrush()?)?;
+            fill.SetBrush(&base_theme.backdrop_brush(gfx)?)?;
             fill.SetOpacity(f32::from(look.widgets.blur) / 100.0)?;
             layers.InsertAtTop(&fill)?;
         }
@@ -216,6 +216,20 @@ impl MenuBar {
             layers.InsertAtTop(&fill)?;
         }
         if look.widgets.blur > 0
+            && look.tint.is_none()
+            && base_theme.noise_opacity() > 0.01
+            && let Ok(noise_brush) = gfx.frosted_noise_brush()
+        {
+            let noise = c.CreateSpriteVisual()?;
+            noise.SetSize(Vector2 {
+                X: width,
+                Y: height,
+            })?;
+            noise.SetBrush(&noise_brush)?;
+            noise.SetOpacity(base_theme.noise_opacity() * 0.85 * (f32::from(look.widgets.blur) / 100.0))?;
+            layers.InsertAtTop(&noise)?;
+        }
+        if look.widgets.blur > 0
             && look.widgets.custom_color.is_none()
             && look.widgets.opacity != Some(0)
             && look.tint.is_none()
@@ -230,7 +244,7 @@ impl MenuBar {
             layers.InsertAtTop(&fill)?;
         }
         if look.widgets.border {
-            let border_h = scale.max(1.0);
+            let border_h = base_theme.effective_stroke(scale).max(scale.max(1.0));
             let border = c.CreateSpriteVisual()?;
             border.SetSize(Vector2 {
                 X: width,
@@ -241,10 +255,15 @@ impl MenuBar {
                 Y: height - border_h,
                 Z: 0.0,
             })?;
-            let border_color = if dark_ink {
-                rgba(0, 0, 0, 36)
-            } else {
-                rgba(255, 255, 255, 42)
+            let border_color = {
+                let c_rim = base_theme.popup_border();
+                if c_rim.A > 0 {
+                    c_rim
+                } else if dark_ink {
+                    rgba(0, 0, 0, 36)
+                } else {
+                    rgba(255, 255, 255, 42)
+                }
             };
             border.SetBrush(&c.CreateColorBrushWithColor(border_color)?)?;
             layers.InsertAtTop(&border)?;

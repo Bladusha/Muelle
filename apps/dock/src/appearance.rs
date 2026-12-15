@@ -7,15 +7,35 @@
 //! draws reads `current()` when it builds, and a change rebuilds through the
 //! same keys a Windows theme change does.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    OnceLock, RwLock,
+    atomic::{AtomicU8, Ordering},
+};
 
-use muelle_config::Appearance;
+use muelle_config::{Appearance, GlassStyle};
 pub use muelle_config::{Glass, Look, Material, resolve};
 use muelle_shell::system::{transparency_enabled, uses_light_theme};
 
 static CHOICE: AtomicU8 = AtomicU8::new(Appearance::Auto as u8);
 /// The menu bar's own theme, or `SAME` for the dock's.
 static MENU_BAR_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+/// Unified glass and border style across all glass surfaces.
+static GLASS_STYLE: OnceLock<RwLock<GlassStyle>> = OnceLock::new();
+
+pub fn set_glass(style: GlassStyle) {
+    let lock = GLASS_STYLE.get_or_init(|| RwLock::new(GlassStyle::default()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = style.sanitized();
+    }
+}
+
+#[must_use]
+pub fn glass() -> GlassStyle {
+    GLASS_STYLE
+        .get()
+        .and_then(|lock| lock.read().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
 /// Stored for "the menu bar takes the dock's theme": no theme has this value.
 const SAME: u8 = u8::MAX;
 

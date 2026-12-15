@@ -382,10 +382,16 @@ pub(super) fn island_surface(
         outline.SetOffset(Vector2 { X: 0.0, Y: -lift })?;
         outline.SetCornerRadius(Vector2 { X: lift, Y: lift })?;
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+        let glass_style = crate::appearance::glass();
+        let backdrop = muelle_shell::glass_fx::create_backdrop_brush(
+            c,
+            glass_style.blur_radius as f32,
+            glass_style.saturation as f32 / 100.0,
+        )?;
         add_visual(
             c,
             &glass.Children()?,
-            &c.CreateHostBackdropBrush()?.cast()?,
+            &backdrop,
             0.0,
             0.0,
             glass_width,
@@ -443,10 +449,16 @@ pub(super) fn bubble_surface(
             Y: radius,
         })?;
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+        let glass_style = crate::appearance::glass();
+        let backdrop = muelle_shell::glass_fx::create_backdrop_brush(
+            c,
+            glass_style.blur_radius as f32,
+            glass_style.saturation as f32 / 100.0,
+        )?;
         add_visual(
             c,
             &glass.Children()?,
-            &c.CreateHostBackdropBrush()?.cast()?,
+            &backdrop,
             0.0,
             0.0,
             geometry.width,

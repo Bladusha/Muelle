@@ -8,13 +8,18 @@ use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
-    SpriteVisual,
+    CompositionBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
+    CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateDevice, ID2D1DeviceContext, ID2D1RenderTarget,
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_PROPERTIES, D2D1_PRIMITIVE_BLEND_COPY, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateDevice, ID2D1DeviceContext, ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
@@ -41,8 +46,13 @@ const POP_MS: u32 = 340;
 
 pub struct Surface {
     target: DesktopWindowTarget,
+    compositor: Compositor,
+    graphics: CompositionGraphicsDevice,
     root: ContainerVisual,
     backdrop: SpriteVisual,
+    noise: SpriteVisual,
+    noise_brush: Option<CompositionBrush>,
+    glass_key: (u32, u32, u32, bool),
     content: SpriteVisual,
     outline: CompositionRoundedRectangleGeometry,
     /// What the visuals were last given, to change them only when they differ.
@@ -108,9 +118,12 @@ impl Surface {
         root.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
         let backdrop = compositor.CreateSpriteVisual()?;
         backdrop.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
+        let noise = compositor.CreateSpriteVisual()?;
+        noise.SetIsVisible(false)?;
         let content = compositor.CreateSpriteVisual()?;
         content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&base.drawing)?)?;
         root.Children()?.InsertAtTop(&backdrop)?;
+        root.Children()?.InsertAtTop(&noise)?;
         root.Children()?.InsertAtTop(&content)?;
         let page = || -> Result<(SpriteVisual, Layer)> {
             let layer = layer()?;
@@ -131,8 +144,13 @@ impl Surface {
         target.SetRoot(&root)?;
         Ok(Self {
             target,
+            compositor,
+            graphics,
             root,
             backdrop,
+            noise,
+            noise_brush: None,
+            glass_key: (0, 100, 0, true),
             content,
             outline,
             size: (0, 0),
@@ -209,6 +227,7 @@ impl Surface {
             let size = Vector2::new(width as f32, height as f32);
             self.root.SetSize(size)?;
             self.backdrop.SetSize(size)?;
+            self.noise.SetSize(size)?;
             self.content.SetSize(size)?;
             self.outline.SetSize(size)?;
             self.size = (width, height);
@@ -224,6 +243,51 @@ impl Surface {
             self.corner_radius = corner_radius;
         }
         self.base.draw((width, height), scale, paint)
+    }
+
+    /// Applies unified GPU blur, saturation, and frosted micro-grain noise.
+    pub fn set_glass(
+        &mut self,
+        blur_radius: u32,
+        saturation: u32,
+        noise: u32,
+        translucent: bool,
+    ) -> Result<()> {
+        let key = (blur_radius, saturation, noise, translucent);
+        if key == self.glass_key {
+            return Ok(());
+        }
+        let brush = muelle_shell::glass_fx::create_backdrop_brush(
+            &self.compositor,
+            blur_radius as f32,
+            saturation as f32 / 100.0,
+        )?;
+        self.backdrop.SetBrush(&brush)?;
+
+        let show_noise = translucent && noise > 0;
+        if show_noise {
+            if self.noise_brush.is_none() {
+                let side = 128_i32;
+                let tile = self.graphics.CreateDrawingSurface(
+                    Size {
+                        Width: side as f32,
+                        Height: side as f32,
+                    },
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectXAlphaMode::Premultiplied,
+                )?;
+                let bgra = muelle_shell::glass_fx::noise_tile_bgra(side as usize);
+                draw_bgra_tile(&tile, side, &bgra)?;
+                let sb = self.compositor.CreateSurfaceBrushWithSurface(&tile)?;
+                let tiled = muelle_shell::glass_fx::create_tiled_noise_brush(&self.compositor, &sb)?;
+                self.noise.SetBrush(&tiled)?;
+                self.noise_brush = Some(tiled);
+            }
+            self.noise.SetOpacity((noise.min(100) as f32 / 100.0) * 0.85)?;
+        }
+        self.noise.SetIsVisible(show_noise)?;
+        self.glass_key = key;
+        Ok(())
     }
 
     /// Keeps the picture of the page showing, so another can be drawn beside
@@ -385,5 +449,45 @@ impl Drop for Surface {
         if let Ok(closable) = self.target.cast::<IClosable>() {
             let _ = closable.Close();
         }
+    }
+}
+
+fn draw_bgra_tile(drawing: &CompositionDrawingSurface, side: i32, bgra: &[u8]) -> Result<()> {
+    let interop: ICompositionDrawingSurfaceInterop = drawing.cast()?;
+    let mut offset = POINT::default();
+    unsafe {
+        let context: ID2D1DeviceContext = interop.BeginDraw(None, &mut offset)?;
+        let res = (|| -> Result<()> {
+            context.SetDpi(96.0, 96.0);
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let rt: ID2D1RenderTarget = context.cast()?;
+            let bitmap = rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: side as u32,
+                    height: side as u32,
+                },
+                Some(bgra.as_ptr().cast()),
+                (side as u32) * 4,
+                &props,
+            )?;
+            context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            let dest = D2D_RECT_F {
+                left: offset.x as f32,
+                top: offset.y as f32,
+                right: offset.x as f32 + side as f32,
+                bottom: offset.y as f32 + side as f32,
+            };
+            context.DrawBitmap(&bitmap, Some(&dest), 1.0, Default::default(), None, None);
+            Ok(())
+        })();
+        let ended = interop.EndDraw();
+        res.and(ended)
     }
 }

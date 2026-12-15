@@ -80,6 +80,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             top_inset: 0,
             scale: 1.0,
             look,
+            glass: muelle_config::GlassStyle::default(),
             bin_full: false,
             auto_hide: app.config.auto_hide,
             smart_hide: app.config.smart_hide,

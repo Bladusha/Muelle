@@ -16,11 +16,18 @@ thiserror.workspace = true
 windows-core.workspace = true
 windows = { workspace = true, features = [
     "Foundation",
+    "Graphics",
+    "Graphics_DirectX",
+    "Graphics_Effects",
     "Wdk_System_Threading",
     "Networking_Connectivity",
+    "UI",
+    "UI_Composition",
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",
@@ -53,6 +60,8 @@ windows = { workspace = true, features = [
     "Win32_System_SystemServices",
     "Win32_System_TaskScheduler",
     "Win32_System_Variant",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
@@ -64,4 +73,4 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }
+windows = { workspace = true, features = ["System", "Win32_System_LibraryLoader", "Win32_System_WinRT"] }

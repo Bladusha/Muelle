@@ -84,7 +84,7 @@ pub fn compute_profile(
     // the icon's left and right edges `g_i(c_i ± hw_i) >= rise_i + clearance`.
     let mut bells: Vec<(f32, f32, f32)> = Vec::new();
     let mut max_bulge = 0.0_f32;
-    let clearance = 2.0 * wave.strength.min(1.0);
+    let clearance = 3.0 * wave.strength.min(1.0);
     for rect in &state.rects {
         // Ignore 1px separators and resting icons.
         if rect.width <= 4.0 || rect.y >= rest_top - 0.1 {
@@ -101,12 +101,12 @@ pub fn compute_profile(
         // Include a small horizontal pad around the icon so its corners stay
         // comfortably inside the curve and away from the border stroke.
         let half_span = rect.width * 0.5 + 3.0;
-        let bell_radius = (half_span * 2.8 * wave.spread)
-            .max(rest_icon * 1.9 * wave.spread)
-            .max(half_span * 1.45);
-        let d_edge = (half_span / bell_radius).min(0.7);
+        let bell_radius = (half_span * 3.2 * wave.spread)
+            .max(rest_icon * 2.1 * wave.spread)
+            .max(half_span * 1.6);
+        let d_edge = (half_span / bell_radius).min(0.45);
         let q_edge = 1.0 - d_edge * d_edge;
-        let edge_factor = (q_edge * q_edge * q_edge).max(0.35);
+        let edge_factor = (q_edge * q_edge * q_edge).max(0.84);
         let peak_amp = target_edge / edge_factor;
         bells.push((center, bell_radius, peak_amp));
     }
@@ -130,35 +130,68 @@ pub fn compute_profile(
     }
 
     let count = SAMPLES + 1;
-    let mut top_ext = 0.0_f32;
-    let mut samples = Vec::with_capacity(count);
+    let mut us = Vec::with_capacity(count);
+    let mut raw = Vec::with_capacity(count);
     for i in 0..count {
         let t = i as f32 / SAMPLES as f32;
         let u = u_start + (u_end - u_start) * t;
 
-        // Smooth Lp-norm envelope: S(u) = (sum_i g_i(u)^p)^(1/p) >= max_i g_i(u),
-        // with exact analytical derivative dS/du.
+        // Smooth Lp-norm envelope: S(u) = (sum_i g_i(u)^p)^(1/p) >= max_i g_i(u).
         let mut sum_p = 0.0_f32;
-        let mut sum_dp = 0.0_f32;
         for &(center, bell_radius, peak_amp) in &bells {
-            let (g, dg) = triweight_bell(u, center, bell_radius, peak_amp);
+            let (g, _) = triweight_bell(u, center, bell_radius, peak_amp);
             if g > 1e-5 {
-                let g_p_minus_1 = g.powf(BLEND_POWER - 1.0);
-                sum_p += g_p_minus_1 * g;
-                sum_dp += g_p_minus_1 * dg;
+                sum_p += g.powf(BLEND_POWER);
             }
         }
-
-        let (b, db_du) = if sum_p > 1e-8 {
-            let b = sum_p.powf(1.0 / BLEND_POWER);
-            let db = sum_dp * b.powf(1.0 - BLEND_POWER);
-            (b, db)
+        let b = if sum_p > 1e-8 {
+            sum_p.powf(1.0 / BLEND_POWER)
         } else {
-            (0.0, 0.0)
+            0.0
         };
+        us.push(u);
+        raw.push(b);
+    }
 
+    // Eliminate any valley ("dimple") between adjacent magnified icons via the
+    // exact minimal unimodal majorant `min(prefix_max, suffix_max)`, then apply
+    // 3 binomial smoothing passes (which preserve unimodality) so the filled
+    // bridge is C2-smooth everywhere.
+    let mut prefix = vec![0.0_f32; count];
+    let mut suffix = vec![0.0_f32; count];
+    let mut p_max = 0.0_f32;
+    for i in 0..count {
+        p_max = p_max.max(raw[i]);
+        prefix[i] = p_max;
+    }
+    let mut s_max = 0.0_f32;
+    for i in (0..count).rev() {
+        s_max = s_max.max(raw[i]);
+        suffix[i] = s_max;
+    }
+    let mut env: Vec<f32> = (0..count).map(|i| prefix[i].min(suffix[i])).collect();
+
+    for _ in 0..3 {
+        let prev = env.clone();
+        for i in 1..(count - 1) {
+            env[i] = 0.25 * prev[i - 1] + 0.5 * prev[i] + 0.25 * prev[i + 1];
+        }
+    }
+
+    let du = (u_end - u_start) / SAMPLES as f32;
+    let mut top_ext = 0.0_f32;
+    let mut samples = Vec::with_capacity(count);
+    for i in 0..count {
+        let b = env[i].max(0.0);
+        let db_du = if i == 0 {
+            (env[1] - env[0]) / du
+        } else if i + 1 == count {
+            (env[i] - env[i - 1]) / du
+        } else {
+            (env[i + 1] - env[i - 1]) / (2.0 * du)
+        };
         top_ext = top_ext.max(b);
-        samples.push((u, b, db_du));
+        samples.push((us[i], b, db_du));
     }
 
     if top_ext < 0.25 {
@@ -440,6 +473,30 @@ mod tests {
                 .iter()
                 .all(|(u, b, db)| u.is_finite() && b.is_finite() && db.is_finite() && *b >= 0.0)
         );
+
+        // Strict unimodality: zero valleys/dimples anywhere along the wave.
+        let (peak_idx, _) = profile
+            .samples
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            .unwrap();
+        for w in profile.samples[..=peak_idx].windows(2) {
+            assert!(
+                w[1].1 >= w[0].1 - 1e-5,
+                "valley/dip before peak: {} -> {}",
+                w[0].1,
+                w[1].1
+            );
+        }
+        for w in profile.samples[peak_idx..].windows(2) {
+            assert!(
+                w[1].1 <= w[0].1 + 1e-5,
+                "valley/dip after peak: {} -> {}",
+                w[0].1,
+                w[1].1
+            );
+        }
 
         let max_db_step = profile
             .samples

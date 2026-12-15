@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use muelle_config::{
-    Appearance, Config, Glass, Hotkey, Language, SearchConfig, SearchMonitor, SearchStyle,
-    SearchTheme, WinKeyMode,
+    Appearance, Config, Glass, GlassStyle, Hotkey, Language, SearchConfig, SearchMonitor,
+    SearchStyle, SearchTheme, WinKeyMode, parse_hex_color,
 };
 use muelle_shell::power;
 use muelle_shell::search_link;
@@ -276,6 +276,7 @@ struct App {
     start_mode: bool,
     start_scroll: usize,
     start_total: usize,
+    glass_style: GlassStyle,
 
     scale: f32,
     look: Look,
@@ -393,8 +394,9 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let dock_pins = config.pinned;
     let win_key_mode = config.win_key_mode;
     let win_menu_monitor = config.win_menu_monitor;
+    let glass_style = config.glass;
     let config = config.search;
-    let look = look(&config, appearance, tiles);
+    let look = look(&config, appearance, tiles, &glass_style);
     let fork_win_key = (win_key_mode != WinKeyMode::Windows)
         .then(|| crate::winkey::WinKey::watch(window))
         .flatten();
@@ -469,6 +471,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         start_mode: false,
         start_scroll: 0,
         start_total: 0,
+        glass_style,
         scale: 1.0,
         look,
         host_backdrop,
@@ -523,7 +526,12 @@ fn effective_glass(glass: Glass, host_backdrop: bool, auto_theme: bool) -> Glass
 
 /// How the window looks: the theme chosen for it or else the dock's, and the
 /// user's accent colour for the selection, as the dock's menus use it.
-fn look(config: &SearchConfig, appearance: Appearance, tiles: Option<tiles::Style>) -> Look {
+fn look(
+    config: &SearchConfig,
+    appearance: Appearance,
+    tiles: Option<tiles::Style>,
+    glass_style: &GlassStyle,
+) -> Look {
     let system_light = uses_light_theme();
     let chosen = chosen_appearance(config.theme, appearance);
     let theme = muelle_config::resolve(chosen, system_light, transparency_enabled());
@@ -548,6 +556,15 @@ fn look(config: &SearchConfig, appearance: Appearance, tiles: Option<tiles::Styl
         mirrored: false,
         dim: config.launch_dim.min(80) as f32 / 100.0,
         tiles,
+        glass_blur_radius: glass_style.blur_radius,
+        glass_saturation: glass_style.saturation,
+        glass_noise: glass_style.noise,
+        glass_tint_opacity: glass_style.tint_opacity,
+        glass_tint_color: glass_style.tint_color.as_deref().and_then(parse_hex_color),
+        glass_border_enabled: glass_style.border_enabled,
+        glass_border_width: glass_style.border_width,
+        glass_border_opacity: glass_style.border_opacity,
+        glass_border_color: glass_style.border_color.as_deref().and_then(parse_hex_color),
     }
 }
 
@@ -674,6 +691,7 @@ impl App {
         self.dock_pins = config.pinned;
         self.win_key_mode = config.win_key_mode;
         self.win_menu_monitor = config.win_menu_monitor;
+        self.glass_style = config.glass;
         if self.win_key_mode == WinKeyMode::Windows {
             self.fork_win_key = None;
         } else if self.fork_win_key.is_none() {
@@ -691,7 +709,7 @@ impl App {
             self.index_options = options;
             self.rebuild_index(true);
         }
-        self.look = look(&self.config, self.appearance, self.tiles);
+        self.look = look(&self.config, self.appearance, self.tiles, &self.glass_style);
         self.forget_lookups();
     }
 
@@ -1148,7 +1166,7 @@ impl App {
         }
         // Windows may have switched between light and dark, or changed its
         // accent colour; the dictionary may have been added since starting.
-        self.look = look(&self.config, self.appearance, self.tiles);
+        self.look = look(&self.config, self.appearance, self.tiles, &self.glass_style);
         if self.dictionary_worker.is_none() {
             self.dictionary_worker = Dictionary::installed()
                 .map(|dict| dictionary::spawn(self.window, WM_APP_DICTIONARY, dict));
@@ -1812,6 +1830,7 @@ fn reload(window: HWND) {
         app.config_stamp = stamp;
         let same = config.search == app.config
             && config.appearance == app.appearance
+            && config.glass == app.glass_style
             && chosen_tiles(&config) == app.tiles
             && config.win_key_mode == app.win_key_mode
             && config.win_menu_monitor == app.win_menu_monitor

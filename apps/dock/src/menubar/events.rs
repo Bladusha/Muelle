@@ -681,7 +681,7 @@ impl MenuBar {
             input,
             battery: system::battery(),
             status: self.status,
-            widgets: self.widgets,
+            widgets: self.widgets.clone(),
             usage: self
                 .usage
                 .as_ref()

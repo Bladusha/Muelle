@@ -197,7 +197,7 @@ pub(super) fn merged_surface(
             add_visual(
                 c,
                 &glass.Children()?,
-                &c.CreateHostBackdropBrush()?.cast()?,
+                &theme.backdrop_brush(gfx)?,
                 0.0,
                 0.0,
                 glass_width,
@@ -220,10 +220,13 @@ pub(super) fn merged_surface(
 
         // Only a line along the edge, so translucent themes never get
         // double-tinted by a second filled silhouette.
-        let rim = c.CreateMaskBrush()?;
-        rim.SetSource(&c.CreateColorBrushWithColor(theme.popup_border())?)?;
-        rim.SetMask(&gfx.island_outline(width, total, scale, line)?)?;
-        add_visual(c, &content, &rim.cast()?, 0.0, 0.0, width, total)?;
+        let rim_stroke = theme.effective_stroke(scale);
+        if rim_stroke > 0.0 {
+            let rim = c.CreateMaskBrush()?;
+            rim.SetSource(&c.CreateColorBrushWithColor(theme.popup_border())?)?;
+            rim.SetMask(&gfx.island_outline(width, total, scale, rim_stroke)?)?;
+            add_visual(c, &content, &rim.cast()?, 0.0, 0.0, width, total)?;
+        }
     }
 
     let inner = content_span(span, scale);

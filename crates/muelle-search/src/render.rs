@@ -94,8 +94,17 @@ pub struct Look {
     pub blur: bool,
     /// Whether the wallpaper is behind the launcher, in place of the windows.
     pub mirrored: bool,
-    /// How much a wallpaper behind it is dimmed, from 0 to 1.
+    /// Whether a wallpaper behind it is dimmed, from 0 to 1.
     pub dim: f32,
+    pub glass_blur_radius: u32,
+    pub glass_saturation: u32,
+    pub glass_noise: u32,
+    pub glass_tint_opacity: Option<u8>,
+    pub glass_tint_color: Option<[u8; 3]>,
+    pub glass_border_enabled: bool,
+    pub glass_border_width: u32,
+    pub glass_border_opacity: u32,
+    pub glass_border_color: Option<[u8; 3]>,
 }
 
 impl Look {
@@ -252,9 +261,17 @@ fn tint(material: Material, dark: bool) -> ((u8, u8, u8), f32) {
 }
 
 fn background(look: &Look) -> D2D1_COLOR_F {
-    let ((r, g, b), cover) = tint(look.material, look.dark);
+    let ((mut r, mut g, mut b), cover) = tint(look.material, look.dark);
+    if let Some([cr, cg, cb]) = look.glass_tint_color {
+        r = cr;
+        g = cg;
+        b = cb;
+    }
     let alpha = if look.glass.is_translucent() {
-        (cover * look.opacity).clamp(0.12, 0.97)
+        let base = look
+            .glass_tint_opacity
+            .map_or(cover, |pct| f32::from(pct.min(100)) / 100.0);
+        (base * look.opacity).clamp(0.08, 0.97)
     } else {
         1.0
     };
@@ -268,10 +285,20 @@ impl Palette {
         let on_accent = color(255, 255, 255, 1.0);
         let background = background(look);
         let translucent = look.glass.is_translucent();
+        let rim_scale = (look.glass_border_opacity.min(200) as f32) / 100.0;
+        let rim_color = |default_rgb: (u8, u8, u8), base_a: f32| -> D2D1_COLOR_F {
+            if !look.glass_border_enabled {
+                return color(0, 0, 0, 0.0);
+            }
+            let (rr, rg, rb) = look
+                .glass_border_color
+                .map_or(default_rgb, |[cr, cg, cb]| (cr, cg, cb));
+            color(rr, rg, rb, (base_a * rim_scale).clamp(0.0, 1.0))
+        };
         if look.dark {
             Self {
                 background,
-                rim: color(255, 255, 255, if translucent { 0.2 } else { 0.12 }),
+                rim: rim_color((255, 255, 255), if translucent { 0.2 } else { 0.12 }),
                 highlight: color(r, g, b, 0.36),
                 text: color(242, 242, 245, 1.0),
                 // Bright enough over a light wallpaper seen through the glass.
@@ -287,9 +314,9 @@ impl Palette {
             Self {
                 background,
                 rim: if translucent {
-                    color(255, 255, 255, 0.65)
+                    rim_color((255, 255, 255), 0.65)
                 } else {
-                    color(0, 0, 0, 0.12)
+                    rim_color((0, 0, 0), 0.12)
                 },
                 highlight: color(r, g, b, 0.18),
                 text: color(28, 28, 30, 1.0),
@@ -638,6 +665,12 @@ impl Renderer {
         // A wallpaper shows sharp by leaving the blur out.
         let blurred = view.look.glass.has_backdrop()
             && (view.launch.is_none() || !view.look.mirrored || view.look.blur);
+        surface.set_glass(
+            view.look.glass_blur_radius,
+            view.look.glass_saturation,
+            view.look.glass_noise,
+            view.look.glass.is_translucent(),
+        )?;
         surface.draw(size, scale, corners, blurred, |context| {
             paints.on(context, bitmaps, |painter| painter.draw(view, &chip_areas))
         })?;
@@ -896,23 +929,28 @@ impl Painter<'_> {
 
     /// A thin edge, which tells the window apart from what is behind it.
     fn draw_rim(&self) {
+        if !self.look.glass_border_enabled || self.palette.rim.a <= 0.001 {
+            return;
+        }
+        let stroke = (self.look.glass_border_width.clamp(5, 30) as f32 / 10.0).max(0.5);
         // SAFETY: Drawing on the surface of the frame in progress.
         unsafe {
             let size = self.target.surface.GetSize();
+            let half = stroke * 0.5;
             let rim = D2D1_ROUNDED_RECT {
                 rect: rect(
-                    0.5,
-                    0.5,
-                    self.look.width.min(size.width) - 0.5,
-                    size.height - 0.5,
+                    half,
+                    half,
+                    self.look.width.min(size.width) - half,
+                    size.height - half,
                 ),
-                radiusX: (self.look.corners - 0.5).max(0.0),
-                radiusY: (self.look.corners - 0.5).max(0.0),
+                radiusX: (self.look.corners - half).max(0.0),
+                radiusY: (self.look.corners - half).max(0.0),
             };
             self.target.brush.SetColor(&self.palette.rim);
             self.target
                 .surface
-                .DrawRoundedRectangle(&rim, &self.target.brush, 1.0, None);
+                .DrawRoundedRectangle(&rim, &self.target.brush, stroke, None);
         }
     }
 
@@ -1294,6 +1332,15 @@ mod tests {
             blur: true,
             mirrored: false,
             dim: 0.3,
+            glass_blur_radius: 24,
+            glass_saturation: 125,
+            glass_noise: 18,
+            glass_tint_opacity: None,
+            glass_tint_color: None,
+            glass_border_enabled: true,
+            glass_border_width: 10,
+            glass_border_opacity: 100,
+            glass_border_color: None,
         }
     }
 

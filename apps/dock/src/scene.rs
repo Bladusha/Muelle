@@ -59,6 +59,13 @@ pub struct Theme {
     separator: Color,
     shadow: Color,
     indicator: Color,
+    blur_radius: f32,
+    saturation: f32,
+    noise: f32,
+    border_enabled: bool,
+    border_width: f32,
+    border_color: [u8; 3],
+    border_specular: bool,
 }
 
 /// Highlights at opposing edges and a quiet centre approximate curved glass.
@@ -105,8 +112,9 @@ impl Theme {
             glass,
         } = look;
         let translucent = glass.is_translucent();
+        let style = crate::appearance::glass();
         let pick = |clear: Color, solid: Color| if translucent { clear } else { solid };
-        let tint = match (material, light) {
+        let mut tint = match (material, light) {
             (Material::Standard, true) => pick(rgba(255, 255, 255, 46), rgba(226, 226, 228, 255)),
             (Material::Standard, false) => pick(rgba(28, 28, 30, 82), rgba(44, 44, 46, 255)),
             (Material::Frosted, true) => pick(rgba(250, 251, 253, 104), rgba(236, 238, 242, 255)),
@@ -117,7 +125,7 @@ impl Theme {
             }
             (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 68), rgba(34, 40, 50, 255)),
         };
-        let (sheen, rim) = match (material, light) {
+        let (base_sheen, base_rim): (u8, [u8; 4]) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
             (Material::Frosted, true) => (46, [190, 60, 50, 135]),
             (Material::Frosted, false) => (30, [115, 35, 28, 90]),
@@ -127,7 +135,7 @@ impl Theme {
             (Material::LiquidGlass, true) => (76, [245, 95, 25, 220]),
             (Material::LiquidGlass, false) => (60, [220, 70, 20, 185]),
         };
-        let panel_tint = match (material, light) {
+        let mut panel_tint = match (material, light) {
             // A single translucent coating over the native blur. Do not add
             // another luminosity/tint layer: it makes these panels look solid.
             (Material::Standard, true) => pick(rgba(246, 246, 248, 140), tint),
@@ -138,6 +146,37 @@ impl Theme {
             (Material::LiquidGlass, true) => pick(rgba(245, 249, 255, 132), tint),
             (Material::LiquidGlass, false) => pick(rgba(26, 32, 42, 120), tint),
         };
+        if let Some([r, g, b]) = style
+            .tint_color
+            .as_deref()
+            .and_then(muelle_config::parse_hex_color)
+        {
+            tint = rgba(r, g, b, tint.A);
+            panel_tint = rgba(r, g, b, panel_tint.A);
+        }
+        if translucent && let Some(pct) = style.tint_opacity {
+            let alpha = ((u16::from(pct.min(100)) * 255 + 50) / 100) as u8;
+            tint.A = alpha;
+            panel_tint.A = alpha.max(24);
+        }
+        let sheen = ((u32::from(base_sheen) * style.sheen.min(200)) / 100).min(255) as u8;
+        let mut rim = base_rim.map(|a| {
+            if !style.border_enabled {
+                0
+            } else {
+                ((u32::from(a) * style.border_opacity.min(200)) / 100).min(255) as u8
+            }
+        });
+        if style.border_enabled && !style.border_specular {
+            let sum: u32 = rim.iter().map(|&v| u32::from(v)).sum();
+            let avg = (sum / 4) as u8;
+            rim = [avg; 4];
+        }
+        let border_color = style
+            .border_color
+            .as_deref()
+            .and_then(muelle_config::parse_hex_color)
+            .unwrap_or([255, 255, 255]);
         Self {
             light,
             glass,
@@ -161,6 +200,13 @@ impl Theme {
             } else {
                 rgba(255, 255, 255, 215)
             },
+            blur_radius: style.blur_radius.min(60) as f32,
+            saturation: style.saturation.min(200) as f32 / 100.0,
+            noise: style.noise.min(100) as f32 / 100.0,
+            border_enabled: style.border_enabled,
+            border_width: style.border_width.clamp(5, 30) as f32 / 10.0,
+            border_color,
+            border_specular: style.border_specular,
         }
     }
 
@@ -213,7 +259,7 @@ impl Theme {
         // the buffer after adding the optional coating.
         let mut fills = Vec::with_capacity(4);
         if self.glass.has_backdrop() {
-            fills.push(c.CreateHostBackdropBrush()?.cast()?);
+            fills.push(self.backdrop_brush(gfx)?);
         }
         fills.push(c.CreateColorBrushWithColor(self.tint)?.cast()?);
         if self.lens {
@@ -244,10 +290,38 @@ impl Theme {
     }
 
     pub(crate) fn popup_border(&self) -> Color {
-        if self.light {
-            rgba(0, 0, 0, 34)
+        if !self.border_enabled {
+            return rgba(0, 0, 0, 0);
+        }
+        let [r, g, b] = self.border_color;
+        if self.light && self.border_color == [255, 255, 255] {
+            rgba(0, 0, 0, ((34 * u32::from(self.rim[1].max(1))) / 40).min(255) as u8)
         } else {
-            rgba(255, 255, 255, self.rim[1].max(36))
+            rgba(r, g, b, self.rim[1].max(36))
+        }
+    }
+
+    pub(crate) fn backdrop_brush(&self, gfx: &Gfx) -> Result<CompositionBrush> {
+        Ok(muelle_shell::glass_fx::create_backdrop_brush(
+            &gfx.compositor,
+            self.blur_radius,
+            self.saturation,
+        )?)
+    }
+
+    pub(crate) fn noise_opacity(&self) -> f32 {
+        if self.glass.is_translucent() {
+            self.noise
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn effective_stroke(&self, scale: f32) -> f32 {
+        if self.border_enabled {
+            (scale * self.border_width).max(0.5)
+        } else {
+            0.0
         }
     }
 
@@ -293,7 +367,7 @@ impl Theme {
         radius: f32,
         scale: f32,
     ) -> Result<ContainerVisual> {
-        let stroke = scale.max(1.0);
+        let stroke = self.effective_stroke(scale);
         let panel = Self {
             tint: self.panel_tint,
             // Keep the native blur visible without a second milky coating.
@@ -310,7 +384,9 @@ impl Theme {
         let root = gfx.compositor.CreateContainerVisual()?;
         root.SetSize(size)?;
         root.Children()?.InsertAtTop(&material.glass)?;
-        root.Children()?.InsertAtTop(&material.rim)?;
+        if self.border_enabled {
+            root.Children()?.InsertAtTop(&material.rim)?;
+        }
         Ok(root)
     }
 }
@@ -358,25 +434,36 @@ impl GlassSurface {
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
         }
+        if theme.noise_opacity() > 0.01
+            && let Ok(noise_brush) = gfx.frosted_noise_brush()
+        {
+            let noise = c.CreateSpriteVisual()?;
+            noise.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            noise.SetBrush(&noise_brush)?;
+            noise.SetOpacity(theme.noise_opacity() * 0.85)?;
+            glass.Children()?.InsertAtTop(&noise)?;
+        }
 
         let rim_brush = c.CreateLinearGradientBrush()?;
         rim_brush.SetStartPoint(v2(0.0, 0.0))?;
         rim_brush.SetEndPoint(v2(1.0, 1.0))?;
         rim_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
         let stops = rim_brush.ColorStops()?;
+        let [br, bg, bb] = theme.border_color;
         for (at, alpha) in [0.0, 0.35, 0.65, 1.0].into_iter().zip(theme.rim) {
             stops.Append(
-                &c.CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?,
+                &c.CreateColorGradientStopWithOffsetAndColor(at, rgba(br, bg, bb, alpha))?,
             )?;
         }
         let rim_geometry = c.CreateRoundedRectangleGeometry()?;
         rim_geometry.SetOffset(v2(stroke / 2.0, stroke / 2.0))?;
-        rim_geometry.SetCornerRadius(v2(radius - stroke / 2.0, radius - stroke / 2.0))?;
+        rim_geometry.SetCornerRadius(v2((radius - stroke / 2.0).max(0.5), (radius - stroke / 2.0).max(0.5)))?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_geometry)?;
         rim_shape.SetStrokeBrush(&rim_brush)?;
         rim_shape.SetStrokeThickness(stroke)?;
         let rim = c.CreateShapeVisual()?;
         rim.Shapes()?.Append(&rim_shape)?;
+        rim.SetIsVisible(theme.border_enabled && stroke > 0.0)?;
         Ok(Self {
             glass,
             outline,
@@ -1314,7 +1401,7 @@ impl Scene {
         shadow_host.SetShadow(&shadow)?;
         layers.InsertAtTop(&shadow_host)?;
 
-        let stroke = scale.max(1.0);
+        let stroke = theme.effective_stroke(scale);
         let GlassSurface {
             glass,
             outline,
@@ -1682,8 +1769,10 @@ impl Scene {
             )?;
             self.wave_clip_geometry
                 .SetPath(&wave::to_composition_path(clip_d2d)?)?;
-            self.wave_rim_geometry
-                .SetPath(&wave::to_composition_path(rim_d2d)?)?;
+            if self.stroke > 0.0 {
+                self.wave_rim_geometry
+                    .SetPath(&wave::to_composition_path(rim_d2d)?)?;
+            }
             if !self.using_wave.get() {
                 self.glass_visual.SetClip(&self.wave_clip)?;
                 self.rim_shape.SetGeometry(&self.wave_rim_geometry)?;

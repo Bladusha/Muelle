@@ -157,3 +157,114 @@ pub enum Appearance {
     #[serde(other)]
     Auto,
 }
+
+/// Unified glass and border customization shared across all glass surfaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct GlassStyle {
+    /// Gaussian blur radius in logical px (0..=60). Default: 24.
+    pub blur_radius: u32,
+    /// Backdrop color saturation percentage (0..=200; 100 = neutral). Default: 125.
+    pub saturation: u32,
+    /// Optional global glass tint opacity override (0..=100%). `None` keeps theme default.
+    pub tint_opacity: Option<u8>,
+    /// Optional global tint color `#rrggbb`. `None` keeps theme palette.
+    pub tint_color: Option<String>,
+    /// Frosted Acrylic micro-grain noise intensity (0..=100%). Default: 18.
+    pub noise: u32,
+    /// Specular top highlight / lens sheen intensity (0..=200%; 100 = theme default). Default: 100.
+    pub sheen: u32,
+    /// Enable glass border / rim stroke around glass surfaces. Default: true.
+    pub border_enabled: bool,
+    /// Border thickness in tenths of a logical pixel (5..=30 => 0.5..=3.0 px). Default: 10.
+    pub border_width: u32,
+    /// Border brightness / opacity percentage (0..=200%; 100 = theme default). Default: 100.
+    pub border_opacity: u32,
+    /// Optional custom border color `#rrggbb`. `None` uses theme-adaptive rim.
+    pub border_color: Option<String>,
+    /// Directional specular gradient + subtle outer bevel definition. Default: true.
+    pub border_specular: bool,
+}
+
+impl Default for GlassStyle {
+    fn default() -> Self {
+        Self {
+            blur_radius: 24,
+            saturation: 125,
+            tint_opacity: None,
+            tint_color: None,
+            noise: 18,
+            sheen: 100,
+            border_enabled: true,
+            border_width: 10,
+            border_opacity: 100,
+            border_color: None,
+            border_specular: true,
+        }
+    }
+}
+
+impl GlassStyle {
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.blur_radius = self.blur_radius.min(60);
+        self.saturation = self.saturation.min(200);
+        self.tint_opacity = self.tint_opacity.map(|v| v.min(100));
+        self.tint_color = self
+            .tint_color
+            .filter(|c| crate::parse_hex_color(c).is_some());
+        self.noise = self.noise.min(100);
+        self.sheen = self.sheen.min(200);
+        self.border_width = self.border_width.clamp(5, 30);
+        self.border_opacity = self.border_opacity.min(200);
+        self.border_color = self
+            .border_color
+            .filter(|c| crate::parse_hex_color(c).is_some());
+        self
+    }
+}
+
+#[cfg(test)]
+mod glass_style_tests {
+    use super::*;
+
+    #[test]
+    fn glass_style_defaults_sanitize_and_round_trip() -> serde_json::Result<()> {
+        let def = GlassStyle::default();
+        assert_eq!(def.blur_radius, 24);
+        assert_eq!(def.saturation, 125);
+        assert_eq!(def.noise, 18);
+        assert!(def.border_enabled);
+        assert_eq!(def.border_width, 10);
+
+        let dirty = GlassStyle {
+            blur_radius: 999,
+            saturation: 999,
+            tint_opacity: Some(150),
+            tint_color: Some("not-a-color".to_owned()),
+            noise: 200,
+            sheen: 500,
+            border_enabled: true,
+            border_width: 1,
+            border_opacity: 400,
+            border_color: Some("#AABBCC".to_owned()),
+            border_specular: false,
+        }
+        .sanitized();
+        assert_eq!(dirty.blur_radius, 60);
+        assert_eq!(dirty.saturation, 200);
+        assert_eq!(dirty.tint_opacity, Some(100));
+        assert_eq!(dirty.tint_color, None);
+        assert_eq!(dirty.noise, 100);
+        assert_eq!(dirty.sheen, 200);
+        assert_eq!(dirty.border_width, 5);
+        assert_eq!(dirty.border_opacity, 200);
+        assert_eq!(dirty.border_color.as_deref(), Some("#AABBCC"));
+
+        let json = serde_json::to_string(&dirty)?;
+        let decoded: GlassStyle = serde_json::from_str(&json)?;
+        assert_eq!(decoded, dirty);
+        Ok(())
+    }
+}

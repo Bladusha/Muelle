@@ -667,6 +667,7 @@ struct StageKey {
     /// backdrop brush made while Windows had transparency off stays black
     /// after it comes back, so its `glass` rebuilds the dock both ways.
     look: crate::appearance::Look,
+    glass: muelle_config::GlassStyle,
     bin_full: bool,
     auto_hide: bool,
     smart_hide: bool,
