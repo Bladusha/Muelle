@@ -704,6 +704,9 @@ struct Stage {
     // Move the generated contour here after painting, for exact hover exit.
     // The fixed resting plate is deliberately the only entry geometry.
     ornament_outline: Option<crate::scene::WaveProfile>,
+    /// Visual focus follows input on the display clock. Hit tests keep using
+    /// the physical cursor against the rectangles from the last frame.
+    wave_motion: Option<Spring>,
     /// Frozen once when the pointer leaves the resting strip but remains
     /// inside the drawn lens. Animation cannot move the release boundary.
     ornament_grip: Option<(crate::scene::WaveProfile, Rect, f32)>,
@@ -733,6 +736,23 @@ impl Stage {
     /// negative away from the screen edge.
     fn to_dock(&self, point: POINT) -> (f32, f32) {
         self.frame.to_dock(point.x as f32, point.y as f32)
+    }
+
+    fn aim_wave(&mut self, x: f32, active: bool) {
+        if !self.magnifier.focused {
+            self.wave_motion = None;
+        } else if let Some(motion) = &mut self.wave_motion
+            && active
+        {
+            input::follow_wave(motion, x, self.icon + self.gap);
+        } else {
+            // Enter at the current app, never sweep over from the last exit.
+            self.wave_motion = Some(Spring::at(x, 90.0));
+        }
+    }
+
+    fn wave_moving(&self) -> bool {
+        self.wave_motion.is_some_and(|s| !s.is_settled())
     }
 
     fn ornament_top(&self, x: f32) -> Option<f32> {

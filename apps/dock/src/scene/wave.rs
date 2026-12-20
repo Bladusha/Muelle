@@ -51,17 +51,14 @@ impl WaveConfig {
     const EXTRA_PER_UNIT: f32 = 0.22;
     const BASE_ROUNDING: f32 = 0.20;
 
-    /// Allow for a discrete peak and its rounded outer shoulder on short
-    /// docks. The analytic magnifier alone only reserves the integral.
-    pub(crate) fn side_room(mag: &Magnifier, icon: f32, height: f32) -> f32 {
+    /// Half of the total additional icon width, plus room for both end caps.
+    pub(crate) fn side_room(mag: &Magnifier, icon: f32, gap: f32, height: f32) -> f32 {
         if !mag.focused || mag.max_scale <= 1.0 {
             return (mag.max_growth() * 0.5).ceil();
         }
+        let reach = (mag.range / (icon + gap)).clamp(1.5, 6.0);
         let rise = icon * (mag.max_scale - 1.0);
-        let shoulder = 0.36 * height + (rise * 0.36).min(icon * 1.2);
-        // At either end only half the neighbouring slots can grow.
-        let end = rise * 0.5 + mag.max_growth() * 0.25 + shoulder;
-        (mag.max_growth() * 0.5 + rise * 0.1).max(end).ceil()
+        (0.5 * reach * rise + height * 0.36).ceil()
     }
 
     pub(crate) fn maximum_extra(rise: f32) -> f32 {
@@ -93,44 +90,77 @@ impl WaveConfig {
         cursor: f32,
         progress: f32,
         magnifier: &Magnifier,
+        gap: f32,
     ) -> Magnified {
-        let mut state = magnify(layout, cursor, progress, magnifier);
-        if !self.enabled || !magnifier.focused || state.wave_strength <= 0.0 {
-            return state;
+        let amount = progress.clamp(0.0, 1.0);
+        let mut icons = layout.slots.iter().filter(|s| s.kind == ItemKind::Icon);
+        let Some(first) = icons.next().filter(|_| {
+            self.enabled && magnifier.focused && amount > 0.0 && magnifier.max_scale > 1.0
+        }) else {
+            return magnify(layout, cursor, amount, magnifier);
+        };
+        let icon = first.rect.width;
+        let pitch = (icon + gap).max(0.001);
+        let reach = (magnifier.range / pitch).clamp(1.5, 6.0);
+        let rise = icon * (magnifier.max_scale - 1.0) * amount;
+
+        // Measure the pointer in fractional app positions. A divider adds
+        // travel time but never becomes an empty magnification target.
+        let mut start = first.rect.x + icon * 0.5;
+        let mut focus = 0.0;
+        let mut center = start;
+        for slot in icons {
+            let end = slot.rect.x + icon * 0.5;
+            center = cursor.clamp(start, end);
+            if cursor < end {
+                focus += ((cursor - start) / (end - start)).clamp(0., 1.);
+                break;
+            }
+            start = end;
+            focus += 1.0;
         }
-        // The integral of the magnifier is a poor estimate for discrete,
-        // narrow peaks. Sum the actual growth and keep each resting gap.
-        let mut total = 0.0_f32;
+        // For integer radii, weights a radius apart add to one. Blending
+        // neighbouring radii keeps the sum constant for fractional settings
+        // too. The whole row no longer breathes as the crest crosses a gap.
+        let inner = reach.floor();
+        let growth = |index: f32| {
+            let distance = (index - focus).abs();
+            let weight = |r: f32| smootherstep((1.0 - distance / r).max(0.0));
+            let w = weight(inner);
+            rise * (w + (weight(inner + 1.0) - w) * (reach - inner))
+        };
+        // Account for missing neighbours beyond the first app. Only the
+        // near end retracts, without pulling the opposite end back and forth.
+        let left = -0.5 * reach * rise + (1..=6).map(|i| growth(-(i as f32))).sum::<f32>();
+        let mut offset = left;
+        let mut index = 0.0;
         let mut peak = 0.0_f32;
-        for (r, slot) in state.rects.iter().zip(&layout.slots) {
-            let growth = r.width - slot.rect.width;
-            total += growth;
-            peak = peak.max(growth);
+        let mut rects = Vec::with_capacity(layout.slots.len());
+        for slot in &layout.slots {
+            let mut r = slot.rect;
+            r.x += offset;
+            if slot.kind == ItemKind::Icon {
+                let add = growth(index);
+                r.width += add;
+                r.height += add;
+                r.y -= add;
+                offset += add;
+                peak = peak.max(add);
+                index += 1.0;
+            }
+            rects.push(r);
         }
-        let mut offset = -total * 0.5;
-        let mut moment = 0.0;
-        let mut weight = 0.0;
-        for (r, slot) in state.rects.iter_mut().zip(&layout.slots) {
-            let growth = r.width - slot.rect.width;
-            r.x = slot.rect.x + offset;
-            offset += growth;
-            let w = growth * growth;
-            moment += w * (r.x + 0.5 * r.width);
-            weight += w;
+        let right = layout.width + offset;
+        Magnified {
+            left,
+            right,
+            wave_left: left,
+            wave_right: right,
+            wave_center: center,
+            wave_radius: reach * (pitch + 0.5 * rise),
+            wave_strength: rise.min(peak + (0.05 * rise).min(first.rect.y * 0.42)) / icon,
+            rects,
         }
-        if weight > 0.0 {
-            state.wave_center = moment / weight;
-        }
-        state.left = -total * 0.5;
-        state.right = layout.width + total * 0.5;
-        state.wave_left = state.left;
-        state.wave_right = state.right;
-        state.wave_strength = layout
-            .slots
-            .iter()
-            .find(|s| s.kind == ItemKind::Icon)
-            .map_or(0.0, |s| peak / s.rect.width.max(1.0));
-        state
     }
 }
 
@@ -509,64 +539,27 @@ pub(super) fn supported_profile(
     if rise < 0.25 {
         return None;
     }
-    let center = state.wave_center;
+    // A broad crest travels at the pointer's speed. Its cross section is
+    // fixed during a sweep, including at the gaps and the two dividers.
     let spread = wave.spread.clamp(0.5, 1.8);
     let extra = rise * WaveConfig::EXTRA_PER_UNIT * wave.clearance.clamp(0.0, 1.5);
-    let height = rise + (rise * 0.065).min(padding * 0.65);
-    let mut half_width = 0.5 * (icon + rise) + padding * 0.25;
-    let mut left = state.left;
-    let mut right = state.right;
-    let mut left_limit = f32::INFINITY;
-    let mut right_limit = f32::NEG_INFINITY;
-    let unit = DropCurve::new(height, height * 0.87, 1.0, spread, 0.0);
-    for (r, slot) in state.rects.iter().zip(&layout.slots) {
-        if slot.kind != ItemKind::Icon {
-            continue;
-        }
-        let support = -r.y + padding * 0.48;
-        if support <= 0.0 {
-            continue;
-        }
-        let far = (center - r.x).abs().max((r.x + r.width - center).abs()) + padding * 0.12;
-        // Solve for the width needed at the outermost protected corner.
-        let (mut lo, mut hi) = (0.0, 2.5);
-        for _ in 0..10 {
-            let mid = 0.5 * (lo + hi);
-            if unit.sample(mid).0 >= support {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let influence = smootherstep((support / (padding * 0.25).max(1.0)).min(1.0));
-        let needed = far / lo.max(0.5);
-        half_width += (needed - half_width).max(0.0) * influence;
-        let room = (support * 0.36).min(icon * 1.2) + padding * 0.18;
-        // Extend the shoulders only near an end. The outside corner is
-        // rounded and the slope reaches zero before it turns down the wall.
-        let edge = (support / padding.max(1.0)).clamp(0.0, 1.0);
-        let margin = (radius + room) * smootherstep(edge);
-        left = left.min(r.x - margin);
-        right = right.max(r.x + r.width + margin);
-        left_limit = left_limit.min(r.x + (1.0 - edge) * (icon + rise));
-        right_limit = right_limit.max(r.x + r.width + (edge - 1.0) * (icon + rise));
-    }
-    let radius = radius.min((right - left) * 0.5);
-    let ease = (half_width * 1.12).min((right - left - 2.0 * radius) * 0.46);
-    let ease_left = ease.min(left_limit - left - radius).max(1.0);
-    let ease_right = ease.min(right - radius - right_limit).max(1.0);
-    let width = half_width * (1.0 + 0.16 * (spread - 0.5));
+    let height = rise + (rise * 0.03).min(padding * 0.28);
+    let width = (0.5 * (icon + rise) + 0.43 * state.wave_radius) * (1.0 + 0.15 * (spread - 0.5));
     let curve = DropCurve::new(height, height * 0.87, width, spread, height.min(1.0) * 0.5);
+    let radius = radius.min(layout.height * 0.5);
+    let margin = (radius - padding + 1.0).max(0.0) * smootherstep((rise / icon).min(1.0));
+    let left = state.left - margin;
+    let right = state.right + margin;
     sample_profile(
         left,
         right,
         radius,
-        center,
+        state.wave_center,
         curve,
         2.5 * width,
         1.0 + extra / height,
-        ease_left,
-        ease_right,
+        0.,
+        0.,
     )
 }
 
@@ -585,6 +578,11 @@ fn sample_profile(
     let end = right - radius;
     let center = center.clamp(start, end);
     let fade = |distance: f32, sign: f32, extent: f32| {
+        // An open end joins the rounded wall at the curve's actual
+        // height and slope instead of falling to a ledge at the base.
+        if extent <= 0.0 {
+            return (1.0, 0.0);
+        }
         let t = (distance / extent).clamp(0.0, 1.0);
         let q = 1.0 - t;
         (smootherstep(t), sign * 30.0 * t * t * q * q / extent)
@@ -1241,6 +1239,86 @@ mod tests {
         Ok(())
     }
 
+    // Sweep the 40 -> 160 px recording, including the two dividers. Looking
+    // only at icon centres misses the dip twice per crossing.
+    #[test]
+    fn broad_wave_glides_across_icons_and_dividers() {
+        let config = WaveConfig {
+            enabled: true,
+            clearance: 0.0,
+            spread: 1.15,
+        };
+        let metrics = Metrics {
+            icon: 40.,
+            gap: 16.,
+            padding: 12.,
+            ..M
+        };
+        let mut items = [ItemKind::Icon; 15];
+        items[9] = ItemKind::Separator;
+        items[13] = ItemKind::Separator;
+        let dock = layout(&items, &metrics);
+        let mag = Magnifier {
+            range: 168.,
+            max_scale: 4.,
+            focused: true,
+        };
+        let mut low = f32::INFINITY;
+        let mut high = 0.0_f32;
+        let mut movement = 0.0_f32;
+        let mut bend = 0.0_f32;
+        let mut jump = 0.0_f32;
+        let mut lost = 0.0_f32;
+        let mut previous: Option<WaveProfile> = None;
+        let mut neighbours = 0.;
+        let mut min_size = f32::INFINITY;
+        for x in 12..=(dock.width as usize - 12) {
+            let state = config.hover_magnify(&dock, x as f32, 1., &mag, metrics.gap);
+            let shape =
+                supported_profile(&state, &dock, dock.height * 0.36, 40., 12., config).unwrap();
+            let peak = shape.top_ext;
+            low = low.min(peak);
+            high = high.max(peak);
+            let mut size = 0.0_f32;
+            for (r, slot) in state.rects.iter().zip(&dock.slots) {
+                if slot.kind != ItemKind::Icon {
+                    continue;
+                }
+                let art = shape.fit_icon(*r, dock.height, 40., 0.9);
+                lost = lost.max(r.width - art.width);
+                size = size.max(art.width);
+            }
+            min_size = min_size.min(size);
+            if x == icon_center(&dock, 5) as usize {
+                neighbours = state.rects[4].width.min(state.rects[6].width);
+            }
+            if let Some(last) = &previous {
+                let left = shape.left - last.left;
+                let right = shape.right - last.right;
+                movement = movement.max(left.abs()).max(right.abs());
+                // Both ends move left or stand still in a left-to-right
+                // sweep. In the interior neither end should move at all.
+                bend = bend.max(left).max(right);
+                if (225..=440).contains(&x) {
+                    assert!(left.abs() < 0.01 && right.abs() < 0.01);
+                }
+                for i in 1..96 {
+                    let u = (dock.width / 96.) * i as f32;
+                    jump = jump
+                        .max((last.top_at(u, dock.height) - shape.top_at(u, dock.height)).abs());
+                }
+            }
+            previous = Some(shape);
+        }
+        eprintln!(
+            "crest {low:.2}..{high:.2}, max edge step {movement:.2}, reversal {bend:.2}, contour step {jump:.2}, neighbours {neighbours:.2}, min largest {min_size:.2}, fitting loss {lost:.2}"
+        );
+        assert!(high - low < 0.5);
+        assert!(neighbours >= 120. && min_size > 154.);
+        assert!(movement < 2.5 && bend < 0.01 && jump < 1.5);
+        assert!(lost < 0.5);
+    }
+
     #[test]
     fn spacious_wave_tracks_visible_art_at_four_times_zoom() {
         let config = WaveConfig {
@@ -1267,7 +1345,7 @@ mod tests {
         for progress in [0.05, 0.15, 0.4, 0.7, 1.0] {
             for x in 12..=(dock.width as usize - 12) {
                 let cursor = x as f32;
-                let mut state = config.hover_magnify(&dock, cursor, progress, &mag);
+                let mut state = config.hover_magnify(&dock, cursor, progress, &mag, metrics.gap);
                 let profile = supported_profile(&state, &dock, radius, 40.0, 12.0, config).unwrap();
                 for r in &mut state.rects {
                     *r = profile.fit_icon(*r, height, 40.0, 0.9);
@@ -1300,7 +1378,8 @@ mod tests {
         }
         eprintln!("Max gap {largest_gap:.2}, max empty crown {largest_empty:.2}");
         for index in 0..dock.slots.len() {
-            let state = config.hover_magnify(&dock, icon_center(&dock, index), 1.0, &mag);
+            let state =
+                config.hover_magnify(&dock, icon_center(&dock, index), 1.0, &mag, metrics.gap);
             let shape = supported_profile(&state, &dock, radius, 40.0, 12.0, config).unwrap();
             assert!(shape.fit_icon(state.rects[index], height, 40.0, 0.9).width > 159.5);
         }
@@ -1355,7 +1434,7 @@ mod tests {
                 assert!(0.0 <= icons && icons <= cap && cap <= 1.0);
                 assert!(previous.0 <= cap && previous.1 <= icons);
                 assert_eq!(plain.hover_amounts(s.value), (s.value, s.value));
-                let state = config.hover_magnify(&dock, cursor, s.value, &mag);
+                let state = config.hover_magnify(&dock, cursor, s.value, &mag, metrics.gap);
                 if profile_for(&state).is_some_and(|p| p.top_ext > 0.5) {
                     first_cap.get_or_insert(frame);
                 }
@@ -1429,10 +1508,10 @@ mod tests {
                 assert!((s.value - p) * (target - p) >= 0.0);
             }
         }
-        let full = config.hover_magnify(&dock, cursor, 1.0, &mag);
+        let full = config.hover_magnify(&dock, cursor, 1.0, &mag, metrics.gap);
         assert_eq!(full.rects[8].width, 160.0);
         assert_eq!(
-            config.hover_magnify(&dock, cursor, 0.0, &mag),
+            config.hover_magnify(&dock, cursor, 0.0, &mag, metrics.gap),
             magnify(&dock, cursor, 0.0, &mag)
         );
     }
@@ -1465,7 +1544,7 @@ mod tests {
                 motion.step([0.0083, 0.075, 0.0167, 0.0069][i % 4]);
                 let hovered = [0, 8, 16][(i + phase) % 3];
                 let cursor = icon_center(&dock, hovered) + (i as f32 - 12.0) * 3.25;
-                let state = config.hover_magnify(&dock, cursor, motion.value, &mag);
+                let state = config.hover_magnify(&dock, cursor, motion.value, &mag, metrics.gap);
                 let Some(profile) = compute_profile(
                     &state,
                     dock.height,

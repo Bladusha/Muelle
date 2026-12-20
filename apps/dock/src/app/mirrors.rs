@@ -185,9 +185,10 @@ impl DockMirror {
         let entries_len = stage.key.entries.len();
         let mut state = wave.hover_magnify(
             &stage.layout,
-            self.cursor,
+            stage.wave_motion.map_or(self.cursor, |s| s.value),
             self.amount.value,
             &stage.magnifier,
+            stage.gap,
         );
         self.hovered = self
             .hovering
@@ -395,7 +396,7 @@ impl App {
                 max_scale,
                 focused: key.focused_magnification,
             };
-            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, dock.height)
+            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, metrics.gap, dock.height)
         } else {
             0.0
         };
@@ -414,7 +415,7 @@ impl App {
             focused: key.focused_magnification,
         };
         let side_growth =
-            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, dock.height);
+            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, metrics.gap, dock.height);
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
         let margin = px(key.edge_gap as f32);
         let (dock_x, dock_y) = dock_origin(
@@ -547,6 +548,7 @@ impl App {
             scene,
             ornament_outline: None,
             ornament_grip: None,
+            wave_motion: None,
             reorder: None,
             magnifier,
             icon: metrics.icon,
@@ -617,14 +619,19 @@ impl App {
     pub(super) fn step_dock_mirrors(&mut self, dt: f32) {
         for mirror in &mut self.dock_mirrors {
             mirror.amount.step(dt);
+            if let Some(motion) = mirror.stage.as_mut().and_then(|s| s.wave_motion.as_mut()) {
+                motion.step(dt);
+            }
             mirror.slide.step(dt);
         }
     }
 
     pub(super) fn dock_mirrors_animating(&self) -> bool {
-        self.dock_mirrors
-            .iter()
-            .any(|m| !m.amount.is_settled() || !m.slide.is_settled())
+        self.dock_mirrors.iter().any(|m| {
+            !m.amount.is_settled()
+                || !m.slide.is_settled()
+                || m.stage.as_ref().is_some_and(|s| s.wave_moving())
+        })
     }
 
     pub(super) fn refresh_dock_mirror_backdrops(&self) -> Result<()> {
@@ -662,6 +669,7 @@ impl App {
         };
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point)? };
+        let idle = !self.is_animating();
         let mirror = &mut self.dock_mirrors[index];
         if mirror.fullscreen {
             return Ok(());
@@ -684,6 +692,7 @@ impl App {
             Some(along)
         };
         if let Some(cursor) = focus {
+            stage.aim_wave(cursor, active);
             mirror.cursor = cursor;
         }
         mirror.hovering = true;
@@ -702,8 +711,13 @@ impl App {
         if !was_hovering || previous_target != mirror.amount.target {
             mirror.place_windows()?;
         }
-        mirror.render(show_labels, wave)?;
-        self.last_frame = Instant::now();
+        if !mirror.stage.as_ref().is_some_and(|s| s.wave_moving()) {
+            mirror.render(show_labels, wave)?;
+        }
+        // Do not reset the frame clock on every mouse packet.
+        if idle {
+            self.last_frame = Instant::now();
+        }
         Ok(())
     }
 
@@ -744,6 +758,7 @@ impl App {
             along,
             mirror.amount.value,
             &stage.magnifier,
+            stage.gap,
         );
         let idx = if stage.ornament_outline.is_some() {
             stage.shown_icon_at(along)?
@@ -771,6 +786,7 @@ impl App {
             along,
             mirror.amount.value,
             &stage.magnifier,
+            stage.gap,
         );
         let index = if stage.ornament_outline.is_some() {
             stage.shown_icon_at(along)?

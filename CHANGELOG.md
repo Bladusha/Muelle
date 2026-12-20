@@ -8,6 +8,9 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
+- Spread magnification smoothly across several apps, including transitions over dividers and direction changes on secondary displays.
+- Distribuye la ampliación progresivamente entre varias aplicaciones, incluso al pasar por separadores y cambiar de dirección en pantallas secundarias.
+
 - Keep the wave and magnified icons together, including the first and last icons at 4× zoom. Match the glass rim and refraction to both sides of the wave.
 - Separate glass and Start settings. Configure the compact Start menu, preview it, and use the same action for the Windows key and dock button.
 

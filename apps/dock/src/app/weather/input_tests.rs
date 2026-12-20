@@ -101,6 +101,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
         scene,
         ornament_outline: None,
         ornament_grip: None,
+        wave_motion: None,
         reorder: None,
         weather_place: Some(weather),
         clock_place: None,
@@ -763,6 +764,45 @@ fn native_ornament_replays_first_slot_hold_and_empty_crown_at_user_scale() -> Re
         eprintln!(
             "{edge:?}, visible last icon x={x:.2}, resting end={end:.2}, drawn end={outer:.2}; stable hold through ±2px."
         );
+
+        // Keep the pointer inside the base and sweep across the actual
+        // composition scene. The full crest must survive a direction change.
+        app.config.dock_wave_spread = 115;
+        app.stage.as_mut().unwrap().magnifier.range = (metrics.icon + gap) * 3.0;
+        app.amount = Spring::at(1.0, 28.0);
+        let mut min_peak = f32::INFINITY;
+        let mut max_peak = 0.0_f32;
+        for frame in 0..=192 {
+            let t = (1.0 - (frame as f32 * std::f32::consts::TAU / 192.0).cos()) * 0.5;
+            let position = last_center + (first_center - last_center) * t;
+            app.move_pointer(report_point(position, 45.0))?;
+            app.stage
+                .as_mut()
+                .unwrap()
+                .wave_motion
+                .as_mut()
+                .unwrap()
+                .step(1.0 / 120.0);
+            app.render()?;
+            let s = app.stage.as_ref().unwrap();
+            let shape = s.ornament_outline.as_ref().unwrap();
+            min_peak = min_peak.min(shape.top_ext);
+            max_peak = max_peak.max(shape.top_ext);
+            let mut large = 0;
+            let mut previous: Option<f32> = None;
+            for index in 0..10 {
+                let rect = s.scene.rendered_icon(index).unwrap();
+                large += usize::from(rect.width > 100.0);
+                if let Some(end) = previous {
+                    assert!((rect.x - end - gap).abs() < 0.5);
+                }
+                previous = Some(rect.x + rect.width);
+            }
+            assert!(large >= 2, "{edge:?}, frame {frame}");
+        }
+        assert!(max_peak - min_peak < 0.5);
+        eprintln!("{edge:?}, native sweep crest {min_peak:.2}..{max_peak:.2}");
+        app.config.dock_wave_spread = 50;
     }
     assert_eq!(unsafe { GetForegroundWindow() }, active_foreground);
     Ok(())

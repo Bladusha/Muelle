@@ -673,7 +673,15 @@ impl App {
             unsafe { SetTimer(Some(self.input), SYNC_TIMER, SYNC_DELAY_MS, None) };
         }
         let dt = now.duration_since(self.last_frame).as_secs_f32();
+        let wave_moving = self.stage.as_ref().is_some_and(|s| s.wave_moving());
         self.amount.step(dt);
+        if let Some(motion) = self
+            .stage
+            .as_mut()
+            .and_then(|stage| stage.wave_motion.as_mut())
+        {
+            motion.step(dt);
+        }
         self.slide.step(dt);
         self.step_dock_mirrors(dt);
         self.last_frame = now;
@@ -690,6 +698,9 @@ impl App {
             elapsed < until
         });
         self.render()?;
+        if wave_moving && self.hovering {
+            self.aim_preview();
+        }
         Ok(restore.map(|hwnd| Outside::Activate(vec![hwnd])))
     }
 
@@ -807,7 +818,7 @@ impl App {
             || self
                 .stage
                 .as_ref()
-                .is_some_and(|stage| stage.reorder.is_some())
+                .is_some_and(|stage| stage.reorder.is_some() || stage.wave_moving())
             || !self.bounces.is_empty()
             || !self.flights.is_empty()
             || self.moving_since.is_some()

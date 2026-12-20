@@ -86,6 +86,19 @@ pub(super) fn ornament_cursor(
     Some((previous + delta.signum() * (delta.abs() - deadband).max(0.0)).clamp(0.0, elastic_width))
 }
 
+// Retarget without carrying momentum past a newly closer target. Limit
+// visual lag on a fast flick so the cursor stays inside the enlarged group.
+pub(super) fn follow_wave(s: &mut muelle_core::spring::Spring, target: f32, pitch: f32) {
+    if target == s.target {
+        return;
+    }
+    s.target = target;
+    let limit = pitch * 0.8;
+    s.value = s.value.clamp(target - limit, target + limit);
+    let delta = target - s.value;
+    s.velocity = delta.signum() * (s.velocity * delta.signum()).clamp(0.0, s.omega * delta.abs());
+}
+
 /// Above the resting plate, only the previous visible contour can retain an
 /// existing hover. It cannot start one: otherwise a contracting shoulder
 /// can repeatedly lose and regain a stationary pointer.
@@ -131,10 +144,14 @@ impl App {
         };
         let (along, _) = stage.to_dock(point);
         if self.update_drag(point) {
+            if let Some(stage) = &mut self.stage {
+                stage.wave_motion = None;
+            }
             self.cursor = along;
             return self.drag_to(point);
         }
         let wave = self.wave_config();
+        let idle = !self.is_animating();
         let Some(stage) = &mut self.stage else {
             return Ok(());
         };
@@ -180,6 +197,10 @@ impl App {
             (!over_weather).then_some(along)
         };
         if let Some(cursor) = focus {
+            stage.aim_wave(cursor, active);
+            if idle && stage.wave_moving() {
+                self.last_frame = Instant::now();
+            }
             self.cursor = cursor;
         } else if !wave.enabled {
             self.cursor = along;
@@ -202,8 +223,11 @@ impl App {
         // the mouse cancels the request, and without it the dock would
         // never hear the pointer leave and stay magnified.
         self.track_leave()?;
-        self.render()?;
-        self.aim_preview();
+        // Coalesce high-rate mouse reports until the next compositor tick.
+        if !self.stage.as_ref().is_some_and(|s| s.wave_moving()) {
+            self.render()?;
+            self.aim_preview();
+        }
         Ok(())
     }
 
@@ -531,6 +555,24 @@ impl App {
 #[cfg(test)]
 mod activation_tests {
     use super::{cycle_target, group_is_foreground, ornament_cursor, ornament_depth};
+
+    #[test]
+    fn cursor_spring_stops_at_reversals_and_settles_at_different_refresh_rates() {
+        for hz in [60., 120., 144., 240.] {
+            let mut s = muelle_core::spring::Spring::at(32., 90.);
+            for target in [64., 37., 55., 44., 44., 22., 421., 393.] {
+                super::follow_wave(&mut s, target, 56.0);
+                assert!((s.value - target).abs() <= 45.);
+                let previous = s.value;
+                s.step(1.0 / hz);
+                assert!((previous.min(target)..=previous.max(target)).contains(&s.value));
+            }
+            for _ in 0..(hz as usize / 2) {
+                s.step(1.0 / hz);
+            }
+            assert!(s.is_settled());
+        }
+    }
 
     #[test]
     fn ornament_exits_the_shape_above_a_low_shoulder_and_cannot_rearm_there() {

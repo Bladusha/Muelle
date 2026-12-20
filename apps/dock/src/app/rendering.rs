@@ -341,7 +341,7 @@ impl App {
                 max_scale,
                 focused: key.focused_magnification,
             };
-            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, dock.height)
+            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, metrics.gap, dock.height)
         } else {
             0.0
         };
@@ -385,7 +385,7 @@ impl App {
         };
 
         let side_growth =
-            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, dock.height);
+            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, metrics.gap, dock.height);
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
 
         // Position relative to the screen, not the work area; the work area
@@ -519,9 +519,13 @@ impl App {
             {
                 return None;
             }
-            let state =
-                self.wave_config()
-                    .hover_magnify(&dock, self.cursor, self.amount.value, &magnifier);
+            let state = self.wave_config().hover_magnify(
+                &dock,
+                self.cursor,
+                self.amount.value,
+                &magnifier,
+                metrics.gap,
+            );
             let offsets: Vec<f32> = key
                 .entries
                 .iter()
@@ -570,6 +574,7 @@ impl App {
             scene,
             ornament_outline: None,
             ornament_grip: None,
+            wave_motion: None,
             reorder,
             magnifier,
             icon: metrics.icon,
@@ -694,9 +699,10 @@ impl App {
         let _ = stage.scene.prepare_gpu_lens(gpu_lens_armed)?;
         let mut state = wave.hover_magnify(
             &stage.layout,
-            self.cursor,
+            stage.wave_motion.map_or(self.cursor, |s| s.value),
             self.amount.value,
             &stage.magnifier,
+            stage.gap,
         );
         let now = Instant::now();
         if let Some(motion) = &stage.reorder {
