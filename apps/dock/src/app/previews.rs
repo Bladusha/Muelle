@@ -190,8 +190,11 @@ impl App {
             self.amount.value,
             &stage.magnifier,
         );
-        let rect = &state.rects[index];
-        let anchor = stage.screen_rect(*rect);
+        let rect = stage
+            .scene
+            .rendered_icon(index)
+            .unwrap_or(state.rects[index]);
+        let anchor = stage.screen_rect(rect);
         let windows = self.preview_windows(&candidate);
         if windows.is_empty() {
             return Ok(());

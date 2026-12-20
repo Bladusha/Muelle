@@ -229,20 +229,6 @@ impl MenuBar {
             noise.SetOpacity(base_theme.noise_opacity() * 0.85 * (f32::from(look.widgets.blur) / 100.0))?;
             layers.InsertAtTop(&noise)?;
         }
-        if look.widgets.blur > 0
-            && look.widgets.custom_color.is_none()
-            && look.widgets.opacity != Some(0)
-            && look.tint.is_none()
-            && let Some(coating) = base_theme.lens_coating(gfx)?
-        {
-            let fill = c.CreateSpriteVisual()?;
-            fill.SetSize(Vector2 {
-                X: width,
-                Y: height,
-            })?;
-            fill.SetBrush(&coating)?;
-            layers.InsertAtTop(&fill)?;
-        }
         if look.widgets.border {
             let border_h = base_theme.effective_stroke(scale).max(scale.max(1.0));
             let border = c.CreateSpriteVisual()?;

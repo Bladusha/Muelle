@@ -4,16 +4,21 @@
 #[cfg(test)]
 #[path = "scene/material_tests.rs"]
 mod material_tests;
+mod optics;
 mod wave;
 pub use wave::WaveConfig;
+pub(crate) use wave::WaveProfile;
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use anyhow::Result;
 use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Layout, Rect},
-    magnify::Magnified,
+    magnify::{Magnified, Magnifier},
 };
 use windows::{
     Foundation::TimeSpan,
@@ -21,9 +26,10 @@ use windows::{
         Color,
         Composition::{
             AnimationIterationBehavior, CompositionBrush, CompositionColorSpace,
-            CompositionGeometricClip, CompositionPathGeometry, CompositionRoundedRectangleGeometry,
-            CompositionSpriteShape, CompositionStretch, CompositionSurfaceBrush, ContainerVisual,
-            ShapeVisual, SpriteVisual, Visual,
+            CompositionGeometricClip, CompositionGradientExtendMode,
+            CompositionLinearGradientBrush, CompositionMappingMode, CompositionPathGeometry,
+            CompositionRoundedRectangleGeometry, CompositionSpriteShape, CompositionStretch,
+            CompositionSurfaceBrush, ContainerVisual, ShapeVisual, SpriteVisual, Visual,
         },
     },
     Win32::Graphics::Direct2D::ID2D1Factory,
@@ -47,8 +53,9 @@ pub struct Theme {
     /// Native DWM blur, translucent alpha without a host backdrop, or opaque.
     glass: Glass,
     tint: Color,
-    /// A neutral, static optical coating; no capture, shader or animation loop.
+    /// A light body with a directional optical contour, not a second tint plane.
     lens: bool,
+    optical: Option<optics::Lens>,
     /// Shared text-panel tint over the native blurred backdrop,
     /// with a denser frosted preset and a lighter clear/liquid coating.
     panel_tint: Color,
@@ -67,16 +74,6 @@ pub struct Theme {
     border_color: [u8; 3],
     border_specular: bool,
 }
-
-/// Highlights at opposing edges and a quiet centre approximate curved glass.
-/// These compositor stops are allocated only when a surface is built.
-const LENS_COATING: [(f32, Color); 5] = [
-    (0.0, rgba(255, 255, 255, 76)),
-    (0.22, rgba(255, 255, 255, 12)),
-    (0.48, rgba(255, 255, 255, 0)),
-    (0.76, rgba(0, 0, 0, 24)),
-    (1.0, rgba(255, 255, 255, 48)),
-];
 
 impl Theme {
     pub fn group_style(self) -> crate::gfx::GroupStyle {
@@ -132,8 +129,8 @@ impl Theme {
             // All the light is on the edge, like a lens.
             (Material::Clear, _) => (56, [235, 80, 60, 190]),
             (Material::LiquidGlass, _) if !translucent => (0, [100, 30, 25, 70]),
-            (Material::LiquidGlass, true) => (76, [245, 95, 25, 220]),
-            (Material::LiquidGlass, false) => (60, [220, 70, 20, 185]),
+            (Material::LiquidGlass, true) => (36, [245, 95, 25, 220]),
+            (Material::LiquidGlass, false) => (30, [220, 70, 20, 185]),
         };
         let mut panel_tint = match (material, light) {
             // A single translucent coating over the native blur. Do not add
@@ -177,14 +174,18 @@ impl Theme {
             .as_deref()
             .and_then(muelle_config::parse_hex_color)
             .unwrap_or([255, 255, 255]);
+        let liquid =
+            (material == Material::LiquidGlass).then(|| optics::Lens::new(light, glass, &style));
+        let optical = liquid.filter(|_| translucent);
         Self {
             light,
             glass,
-            tint,
-            lens: material == Material::LiquidGlass && translucent,
-            panel_tint,
-            sheen,
-            rim,
+            tint: liquid.map_or(tint, |p| p.body),
+            lens: optical.is_some(),
+            optical,
+            panel_tint: liquid.map_or(panel_tint, |p| p.panel),
+            sheen: if liquid.is_some() { 0 } else { sheen },
+            rim: liquid.map_or(rim, |p| p.rim),
             separator: if light {
                 rgba(0, 0, 0, 56)
             } else {
@@ -202,7 +203,7 @@ impl Theme {
             },
             blur_radius: style.blur_radius.min(60) as f32,
             saturation: style.saturation.min(200) as f32 / 100.0,
-            noise: style.noise.min(100) as f32 / 100.0,
+            noise: liquid.map_or(style.noise.min(100) as f32 / 100.0, |p| p.grain),
             border_enabled: style.border_enabled,
             border_width: style.border_width.clamp(5, 30) as f32 / 10.0,
             border_color,
@@ -231,9 +232,10 @@ impl Theme {
             }
             (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 136), rgba(30, 36, 46, 255)),
         };
+        let base = Self::new(look);
         Self {
-            tint,
-            ..Self::new(look)
+            tint: base.optical.map_or(tint, |p| p.bar),
+            ..base
         }
     }
 
@@ -243,36 +245,20 @@ impl Theme {
         Self {
             tint: rgba(r, g, b, 255),
             lens: false,
+            optical: None,
             ..self
         }
     }
 
-    /// Brushes that fill a surface of this theme, bottom first: what is
-    /// behind it (with glass), the tint, and an optional lens coating.
+    /// One live backdrop and one tint. Liquid Glass has no full-plate white
+    /// coating or extra blur pass; its reflections are built on the contour.
     pub(crate) fn fills(&self, gfx: &Gfx) -> Result<Vec<CompositionBrush>> {
-        self.fills_on(gfx, DockEdge::Bottom)
-    }
-
-    fn fills_on(&self, gfx: &Gfx, edge: DockEdge) -> Result<Vec<CompositionBrush>> {
         let c = &gfx.compositor;
-        // Leave room for GlassSurface's sheen too, so building it never grows
-        // the buffer after adding the optional coating.
-        let mut fills = Vec::with_capacity(4);
+        let mut fills = Vec::with_capacity(3);
         if self.glass.has_backdrop() {
             fills.push(self.backdrop_brush(gfx)?);
         }
         fills.push(c.CreateColorBrushWithColor(self.tint)?.cast()?);
-        if self.lens {
-            let coating = c.CreateLinearGradientBrush()?;
-            let (start, end) = reflection_axis(edge);
-            coating.SetStartPoint(start)?;
-            coating.SetEndPoint(end)?;
-            let stops = coating.ColorStops()?;
-            for (at, color) in LENS_COATING {
-                stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
-            }
-            fills.push(coating.cast()?);
-        }
         Ok(fills)
     }
 
@@ -295,7 +281,12 @@ impl Theme {
         }
         let [r, g, b] = self.border_color;
         if self.light && self.border_color == [255, 255, 255] {
-            rgba(0, 0, 0, ((34 * u32::from(self.rim[1].max(1))) / 40).min(255) as u8)
+            rgba(
+                0,
+                0,
+                0,
+                ((34 * u32::from(self.rim[1].max(1))) / 40).min(255) as u8,
+            )
         } else {
             rgba(r, g, b, self.rim[1].max(36))
         }
@@ -319,10 +310,21 @@ impl Theme {
 
     pub(crate) fn effective_stroke(&self, scale: f32) -> f32 {
         if self.border_enabled {
-            (scale * self.border_width).max(0.5)
+            let dips = if self.lens && self.border_specular {
+                optics::Lens::rim_dips(self.border_width)
+            } else {
+                self.border_width
+            };
+            (scale * dips).max(0.5)
         } else {
             0.0
         }
+    }
+
+    fn optical_edge(&self) -> Option<optics::Lens> {
+        self.optical.filter(|p| {
+            self.border_enabled && self.border_specular && self.rim[0] > 0 && p.has_sheen()
+        })
     }
 
     pub(crate) fn has_backdrop(&self) -> bool {
@@ -331,22 +333,6 @@ impl Theme {
 
     pub(crate) fn tint_color(&self) -> Color {
         self.tint
-    }
-
-    pub(crate) fn lens_coating(&self, gfx: &Gfx) -> Result<Option<CompositionBrush>> {
-        if !self.lens {
-            return Ok(None);
-        }
-        let c = &gfx.compositor;
-        let coating = c.CreateLinearGradientBrush()?;
-        let (start, end) = reflection_axis(DockEdge::Bottom);
-        coating.SetStartPoint(start)?;
-        coating.SetEndPoint(end)?;
-        let stops = coating.ColorStops()?;
-        for (at, color) in LENS_COATING {
-            stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
-        }
-        Ok(Some(coating.cast()?))
     }
 
     /// All custom popups share the owner's material and text-panel translucency.
@@ -374,7 +360,8 @@ impl Theme {
             sheen: if self.lens { self.sheen } else { 0 },
             ..*self
         };
-        let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
+        let material =
+            GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom, scale, false)?;
         material.glass.SetSize(size)?;
         material.outline.SetSize(size)?;
         material.rim.SetSize(size)?;
@@ -395,26 +382,39 @@ impl Theme {
 /// and opaque fallback when Windows transparency is disabled.
 struct GlassSurface {
     glass: ContainerVisual,
+    gpu_lens: Option<SpriteVisual>,
     outline: CompositionRoundedRectangleGeometry,
     outline_clip: CompositionGeometricClip,
     rim: ShapeVisual,
     rim_shape: CompositionSpriteShape,
+    bevel: Option<[CompositionSpriteShape; 2]>,
+    lens_accents: [Option<CompositionSpriteShape>; 2],
+    lens_lights: Vec<AnchoredLensLight>,
     rim_geometry: CompositionRoundedRectangleGeometry,
 }
 
 impl GlassSurface {
-    fn build(gfx: &Gfx, theme: Theme, radius: f32, stroke: f32, edge: DockEdge) -> Result<Self> {
+    fn build(
+        gfx: &Gfx,
+        theme: Theme,
+        radius: f32,
+        stroke: f32,
+        edge: DockEdge,
+        scale: f32,
+        dock_lens: bool,
+    ) -> Result<Self> {
         let c = &gfx.compositor;
         let glass = c.CreateContainerVisual()?;
         let outline = c.CreateRoundedRectangleGeometry()?;
         outline.SetCornerRadius(v2(radius, radius))?;
         let outline_clip = c.CreateGeometricClipWithGeometry(&outline)?;
         glass.SetClip(&outline_clip)?;
+        let mut lens_lights = Vec::new();
 
-        let mut fills = theme.fills_on(gfx, edge)?;
+        let mut fills = theme.fills(gfx)?;
         if theme.sheen > 0 {
             let sheen = c.CreateLinearGradientBrush()?;
-            let (start, end) = reflection_axis(if theme.lens { edge } else { DockEdge::Bottom });
+            let (start, end) = reflection_axis(DockEdge::Bottom);
             sheen.SetStartPoint(start)?;
             sheen.SetEndPoint(end)?;
             let stops = sheen.ColorStops()?;
@@ -422,17 +422,33 @@ impl GlassSurface {
                 0.0,
                 rgba(255, 255, 255, theme.sheen),
             )?)?;
-            let falloff = if theme.lens { 0.22 } else { 0.55 };
+            let falloff = 0.55;
             stops.Append(
                 &c.CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
             )?;
             fills.push(sheen.cast()?);
         }
-        for brush in &fills {
+        let gpu_lens = if dock_lens
+            && theme.optical.is_some_and(|p| p.clear_enabled)
+            && theme.has_backdrop()
+        {
+            let sprite = c.CreateSpriteVisual()?;
+            sprite.SetIsVisible(false)?;
+            Some(sprite)
+        } else {
+            None
+        };
+        for (index, brush) in fills.iter().enumerate() {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
+            // Below the existing tint and glints, above normal DWM backdrop.
+            if index == 0
+                && let Some(lens) = &gpu_lens
+            {
+                glass.Children()?.InsertAtTop(lens)?;
+            }
         }
         if theme.noise_opacity() > 0.01
             && let Ok(noise_brush) = gfx.frosted_noise_brush()
@@ -444,9 +460,83 @@ impl GlassSurface {
             glass.Children()?.InsertAtTop(&noise)?;
         }
 
+        // A shape centred on the outline is clipped to its inner half. The
+        // wide shoulder plus narrower crease give depth without fogging the body.
+        // Both shapes share the clip path, including every hover-wave transition.
+        let bevel = if let Some(optics) = theme.optical_edge()
+            && stroke > 0.0
+        {
+            let (start, end) = reflection_axis(edge);
+            let scale = stroke / optics::Lens::rim_dips(theme.border_width);
+            let mut edge_shape = |colors: [Color; 4], width: f32| -> Result<_> {
+                let brush = c.CreateLinearGradientBrush()?;
+                brush.SetStartPoint(start)?;
+                brush.SetEndPoint(end)?;
+                let stops = brush.ColorStops()?;
+                for (offset, color) in optics::STOPS.into_iter().zip(colors) {
+                    stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(offset, color)?)?;
+                }
+                let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
+                shape.SetStrokeBrush(&brush)?;
+                shape.SetStrokeThickness(2.0 * width * scale)?;
+                keep_dock_light(&brush, &mut lens_lights, dock_lens, false)?;
+                Ok(shape)
+            };
+            let [shoulder, crease] = optics::Lens::inset_dips(theme.border_width);
+            let shapes = [
+                edge_shape(optics.shoulder, shoulder)?,
+                edge_shape(optics.crease, crease)?,
+            ];
+            let layer = c.CreateShapeVisual()?;
+            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            for shape in &shapes {
+                layer.Shapes()?.Append(shape)?;
+            }
+            glass.Children()?.InsertAtTop(&layer)?;
+            Some(shapes)
+        } else {
+            None
+        };
+
+        // Separate low-cost interior strokes; no extra blur or capture.
+        // On the dock they share exactly the same live glass contour.
+        let mut lens_accents = [None, None];
+        if dock_lens
+            && let Some(lens) = theme.optical
+            && lens.accents.iter().any(Option::is_some)
+        {
+            let layer = c.CreateShapeVisual()?;
+            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            let (start, end) = reflection_axis(edge);
+            for (index, (slot, accent)) in lens_accents.iter_mut().zip(lens.accents).enumerate() {
+                if let Some(accent) = accent {
+                    let brush = c.CreateLinearGradientBrush()?;
+                    brush.SetStartPoint(start)?;
+                    brush.SetEndPoint(end)?;
+                    brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
+                    let stops = brush.ColorStops()?;
+                    for (at, color) in optics::STOPS.into_iter().zip(accent.colors) {
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
+                    }
+                    let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
+                    shape.SetStrokeBrush(&brush)?;
+                    shape.SetStrokeThickness(2.0 * scale * accent.width)?;
+                    keep_dock_light(&brush, &mut lens_lights, true, index == 1)?;
+                    layer.Shapes()?.Append(&shape)?;
+                    *slot = Some(shape);
+                }
+            }
+            glass.Children()?.InsertAtTop(&layer)?;
+        }
+
         let rim_brush = c.CreateLinearGradientBrush()?;
-        rim_brush.SetStartPoint(v2(0.0, 0.0))?;
-        rim_brush.SetEndPoint(v2(1.0, 1.0))?;
+        let (start, end) = if theme.lens {
+            reflection_axis(edge)
+        } else {
+            (v2(0.0, 0.0), v2(1.0, 1.0))
+        };
+        rim_brush.SetStartPoint(start)?;
+        rim_brush.SetEndPoint(end)?;
         rim_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
         let stops = rim_brush.ColorStops()?;
         let [br, bg, bb] = theme.border_color;
@@ -457,21 +547,198 @@ impl GlassSurface {
         }
         let rim_geometry = c.CreateRoundedRectangleGeometry()?;
         rim_geometry.SetOffset(v2(stroke / 2.0, stroke / 2.0))?;
-        rim_geometry.SetCornerRadius(v2((radius - stroke / 2.0).max(0.5), (radius - stroke / 2.0).max(0.5)))?;
+        rim_geometry.SetCornerRadius(v2(
+            (radius - stroke / 2.0).max(0.5),
+            (radius - stroke / 2.0).max(0.5),
+        ))?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_geometry)?;
         rim_shape.SetStrokeBrush(&rim_brush)?;
         rim_shape.SetStrokeThickness(stroke)?;
+        keep_dock_light(
+            &rim_brush,
+            &mut lens_lights,
+            dock_lens && theme.lens && stroke > 0.0,
+            false,
+        )?;
         let rim = c.CreateShapeVisual()?;
         rim.Shapes()?.Append(&rim_shape)?;
         rim.SetIsVisible(theme.border_enabled && stroke > 0.0)?;
         Ok(Self {
             glass,
+            gpu_lens,
             outline,
             outline_clip,
             rim,
             rim_shape,
+            bevel,
+            lens_accents,
+            lens_lights,
             rim_geometry,
         })
+    }
+}
+
+#[cfg(test)]
+mod liquid_edge_tests {
+    use super::*;
+    use muelle_core::{
+        layout::{Metrics, layout},
+        magnify::{Magnifier, magnify},
+    };
+
+    #[test]
+    fn lens_bevel_respects_opacity_and_material_controls() {
+        for light in [false, true] {
+            for material in Material::ALL {
+                for glass in Glass::ALL {
+                    let theme = Theme::new(Look {
+                        material,
+                        light,
+                        glass,
+                    });
+                    let enabled = material == Material::LiquidGlass && glass.is_translucent();
+                    assert_eq!(theme.optical_edge().is_some(), enabled);
+                    if let Some(optics) = theme.optical_edge() {
+                        assert!(optics.body.A <= 31 && optics.panel.A >= 112);
+                        assert!(optics.rim[0] > optics.crease[0].A);
+                        assert!(optics.crease[0].A > optics.shoulder[0].A);
+                        assert_eq!(theme.sheen, 0, "avoid a second plate coating");
+                    }
+                    for muted in [
+                        Theme {
+                            border_enabled: false,
+                            ..theme
+                        },
+                        Theme {
+                            border_specular: false,
+                            ..theme
+                        },
+                        Theme {
+                            rim: [0; 4],
+                            ..theme
+                        },
+                    ] {
+                        assert!(muted.optical_edge().is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows compositor; no visible window or preference changes"]
+    fn liquid_bevel_reuses_clip_geometry_through_wave_transitions() -> Result<()> {
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        // SAFETY: this test owns a dispatcher and compositor on its private thread.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.25;
+        let layout = layout(&[ItemKind::Icon; 4], &Metrics::DEFAULT.scaled(scale));
+        let icon = layout.slots[1].rect;
+        let magnifier = Magnifier {
+            range: 144.0 * scale,
+            max_scale: 1.6,
+            focused: false,
+        };
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            for border_enabled in [true, false] {
+                let lens_style = muelle_config::GlassStyle {
+                    border_enabled,
+                    lens: muelle_config::LensStyle {
+                        enabled: true,
+                        spectral: 40,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let theme = Theme {
+                    border_enabled,
+                    optical: Some(optics::Lens::new(true, Glass::Blurred, &lens_style)),
+                    ..Theme::new(Look {
+                        material: Material::LiquidGlass,
+                        light: true,
+                        glass: Glass::Blurred,
+                    })
+                };
+                let scene = Scene::build(
+                    &gfx,
+                    &SceneInput {
+                        layout: &layout,
+                        contents: &[SlotContent::default(); 4],
+                        theme,
+                        scale,
+                        frame: DockFrame::new(edge, (0.0, 0.0), layout.height),
+                        remove_label: None,
+                    },
+                )?;
+                assert_eq!(scene.bevel.is_some(), border_enabled);
+                assert_eq!(
+                    scene.lens_accents.iter().flatten().count(),
+                    if border_enabled { 2 } else { 0 }
+                );
+                for amount in [0.0, 0.015, 0.13, 0.55, 1.0, 0.85, 0.013, 0.0] {
+                    let state = magnify(&layout, icon.x + icon.width / 2.0, amount, &magnifier);
+                    scene.apply(&Frame {
+                        state: &state,
+                        hovered: None,
+                        lifts: &[0.0; 4],
+                        drag: None,
+                        target: None,
+                        slide: 0.0,
+                        snap: false,
+                        show_labels: false,
+                        wave: WaveConfig::default(),
+                    })?;
+                    let using_wave = scene.wave_profile(&state, WaveConfig::default()).is_some();
+                    assert_eq!(scene.using_wave.get(), using_wave);
+                    if let Some([shoulder, crease]) = &scene.bevel {
+                        let clip = if using_wave {
+                            &scene.wave_clip
+                        } else {
+                            &scene.outline_clip
+                        };
+                        let outline = clip.Geometry()?;
+                        assert!(shoulder.Geometry()? == outline && crease.Geometry()? == outline);
+                        for shape in scene.lens_accents.iter().flatten() {
+                            assert!(shape.Geometry()? == outline);
+                            let brush = shape
+                                .StrokeBrush()?
+                                .cast::<CompositionLinearGradientBrush>()?;
+                            assert!(brush.ColorStops()?.GetAt(0)?.Color()?.A > 0);
+                        }
+                        assert!(shoulder.StrokeThickness()? > crease.StrokeThickness()?);
+                        let (base, pane) = scene.lens_light_frame.get().unwrap();
+                        let expected = lens_light_points(edge, base, pane, false);
+                        let brush = crease
+                            .StrokeBrush()?
+                            .cast::<CompositionLinearGradientBrush>()?;
+                        assert_eq!(brush.MappingMode()?, CompositionMappingMode::Absolute);
+                        assert_eq!(brush.ExtendMode()?, CompositionGradientExtendMode::Clamp);
+                        assert_eq!((brush.StartPoint()?, brush.EndPoint()?), expected);
+                        let start = brush.StartPoint()?;
+                        match edge {
+                            DockEdge::Bottom => assert!((pane.y + start.Y - base.y).abs() < 0.001),
+                            DockEdge::Left => {
+                                assert!((pane.x + start.X - base.x - base.width).abs() < 0.001)
+                            }
+                            DockEdge::Right => assert!((pane.x + start.X - base.x).abs() < 0.001),
+                        }
+                    } else {
+                        assert!(scene.wave_rim_geometry.Path().is_err());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -501,6 +768,52 @@ fn reflection_axis(edge: DockEdge) -> (Vector2, Vector2) {
         DockEdge::Bottom => (v2(0.0, 0.0), v2(0.0, 1.0)),
         DockEdge::Left => (v2(1.0, 0.0), v2(0.0, 0.0)),
         DockEdge::Right => (v2(0.0, 0.0), v2(1.0, 0.0)),
+    }
+}
+
+struct AnchoredLensLight {
+    brush: CompositionLinearGradientBrush,
+    along: bool,
+}
+
+fn keep_dock_light(
+    brush: &CompositionLinearGradientBrush,
+    lights: &mut Vec<AnchoredLensLight>,
+    enabled: bool,
+    along: bool,
+) -> Result<()> {
+    if enabled {
+        brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        brush.SetExtendMode(CompositionGradientExtendMode::Clamp)?;
+        lights.push(AnchoredLensLight {
+            brush: brush.clone(),
+            along,
+        });
+    }
+    Ok(())
+}
+
+fn lens_light_points(
+    edge: DockEdge,
+    baseline: Rect,
+    pane: Rect,
+    along: bool,
+) -> (Vector2, Vector2) {
+    let x = baseline.x - pane.x;
+    let y = baseline.y - pane.y;
+    if along {
+        return if edge.is_vertical() {
+            (v2(0.0, y), v2(0.0, y + baseline.height))
+        } else {
+            (v2(x, 0.0), v2(x + baseline.width, 0.0))
+        };
+    }
+    // Refer to the resting plate, not the current bounding box of the dome.
+    // Upper raised points clamp to the same highlight as the flat top rail.
+    match edge {
+        DockEdge::Bottom => (v2(0.0, y), v2(0.0, y + baseline.height)),
+        DockEdge::Left => (v2(x + baseline.width, 0.0), v2(x, 0.0)),
+        DockEdge::Right => (v2(x, 0.0), v2(x + baseline.width, 0.0)),
     }
 }
 
@@ -844,6 +1157,7 @@ mod attention_tests {
             &Magnifier {
                 range: 144.0 * scale,
                 max_scale: 1.6,
+                focused: false,
             },
         );
         scene.apply(&Frame {
@@ -932,6 +1246,7 @@ mod attention_tests {
             &Magnifier {
                 range: 144.0 * scale,
                 max_scale: 1.6,
+                focused: false,
             },
         );
         scene.apply(&Frame {
@@ -1143,6 +1458,7 @@ mod attention_tests {
             &Magnifier {
                 range: 144.0 * scale,
                 max_scale: 1.6,
+                focused: false,
             },
         );
         scene.apply(&Frame {
@@ -1227,6 +1543,7 @@ mod attention_tests {
                     &Magnifier {
                         range: 144.0 * scale,
                         max_scale: 1.6,
+                        focused: false,
                     },
                 );
                 scene.apply(&Frame {
@@ -1315,16 +1632,26 @@ pub struct Scene {
     radius: f32,
     rest_top: f32,
     rest_icon: f32,
+    end_lobes: Cell<Option<(Magnifier, WaveConfig, [Option<wave::EndLobe>; 2])>>,
     stroke: f32,
     label_gap: f32,
     indicator_size: f32,
     indicator_y: f32,
     shadow_host: Visual,
     glass_visual: ContainerVisual,
+    gpu_lens: Option<SpriteVisual>,
+    gpu_keep_profile: Cell<bool>,
+    gpu_layer_visible: Cell<bool>,
+    gpu_profile: RefCell<Option<(Rect, Option<WaveProfile>)>>,
+    gpu_profile_generation: Cell<u64>,
     rim_visual: ShapeVisual,
     outline: CompositionRoundedRectangleGeometry,
     outline_clip: CompositionGeometricClip,
     rim_shape: CompositionSpriteShape,
+    bevel: Option<[CompositionSpriteShape; 2]>,
+    lens_accents: [Option<CompositionSpriteShape>; 2],
+    lens_lights: Vec<AnchoredLensLight>,
+    lens_light_frame: Cell<Option<(Rect, Rect)>>,
     rim_geometry: CompositionRoundedRectangleGeometry,
     wave_clip_geometry: CompositionPathGeometry,
     wave_clip: CompositionGeometricClip,
@@ -1339,6 +1666,8 @@ pub struct Scene {
     /// over the icons it is dropped on.
     raised: Cell<Option<usize>>,
     slots: Vec<SpriteVisual>,
+    /// Fitted icon rectangles in dock coordinates, including active lifts.
+    fitted_icons: RefCell<Vec<Rect>>,
     badges: Vec<Option<SpriteVisual>>,
     attention: Vec<Option<AttentionBadge>>,
     /// Each app's own overlay icon, from its taskbar button, and the image
@@ -1404,12 +1733,16 @@ impl Scene {
         let stroke = theme.effective_stroke(scale);
         let GlassSurface {
             glass,
+            gpu_lens,
             outline,
             outline_clip,
             rim,
             rim_shape,
+            bevel,
+            lens_accents,
+            lens_lights,
             rim_geometry,
-        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
+        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge, scale, true)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
         let d2d_factory = gfx.d2d_factory()?;
@@ -1503,16 +1836,26 @@ impl Scene {
             radius,
             rest_top,
             rest_icon,
+            end_lobes: Cell::new(None),
             stroke,
             label_gap: 8.0 * scale,
             indicator_size,
             indicator_y: indicator_y(layout.height, scale),
             shadow_host: shadow_host.cast()?,
             glass_visual: glass,
+            gpu_lens,
+            gpu_keep_profile: Cell::new(false),
+            gpu_layer_visible: Cell::new(false),
+            gpu_profile: RefCell::new(None),
+            gpu_profile_generation: Cell::new(0),
             rim_visual: rim,
             outline,
             outline_clip,
             rim_shape,
+            bevel,
+            lens_accents,
+            lens_lights,
+            lens_light_frame: Cell::new(None),
             rim_geometry,
             wave_clip_geometry,
             wave_clip,
@@ -1524,6 +1867,7 @@ impl Scene {
             merge_stroke,
             raised: Cell::new(None),
             slots,
+            fitted_icons: RefCell::new(Vec::with_capacity(layout.slots.len())),
             badges,
             attention: (0..layout.slots.len()).map(|_| None).collect(),
             overlays: (0..layout.slots.len()).map(|_| None).collect(),
@@ -1684,10 +2028,208 @@ impl Scene {
         Ok(())
     }
 
-    /// - `lifts`: how far each slot rises above its resting position (bounce).
-    /// - `snap`: whether to align to pixels. Used at rest for sharpness; fractional
-    ///   positions are retained during movement for smooth animation.
+    fn wave_profile(&self, state: &Magnified, config: WaveConfig) -> Option<WaveProfile> {
+        wave::compute_profile(
+            state,
+            self.height,
+            self.radius,
+            self.rest_top,
+            self.rest_icon,
+            config,
+        )
+    }
+
+    /// The plate is decided first. Fit only the artwork/thumbnail boxes, so
+    /// resizing can neither reshape the glass nor change logical hover slots.
+    pub(crate) fn fit_wave_icons(
+        &self,
+        state: &mut Magnified,
+        layout: &Layout,
+        mag: &Magnifier,
+        cursor: f32,
+        config: WaveConfig,
+        lifts: &[f32],
+        floating_drag: Option<usize>,
+        arrange_end: bool,
+    ) -> Option<WaveProfile> {
+        if !config.enabled || state.wave_strength <= 0.0 {
+            return None;
+        }
+        let padding = (self.scale * 0.9).max(0.75);
+        let lobes = match self.end_lobes.get() {
+            Some((old_mag, old_wave, lobes)) if old_mag == *mag && old_wave == config => lobes,
+            _ => {
+                let lobes = wave::calibrate_ends(
+                    layout,
+                    mag,
+                    self.height,
+                    self.radius,
+                    self.rest_top,
+                    self.rest_icon,
+                    padding,
+                    config,
+                );
+                self.end_lobes.set(Some((*mag, config, lobes)));
+                lobes
+            }
+        };
+        let blend = lobes
+            .into_iter()
+            .flatten()
+            .find_map(|end| end.blend(cursor));
+        let profile = wave::compute_profile_derived(
+            state,
+            self.height,
+            self.radius,
+            self.rest_top,
+            self.rest_icon,
+            config,
+            blend,
+        )?;
+        for (index, (rect, slot)) in state.rects.iter_mut().zip(&layout.slots).enumerate() {
+            if slot.kind != ItemKind::Icon || Some(index) == floating_drag {
+                continue;
+            }
+            let lift = lifts.get(index).copied().unwrap_or(0.0);
+            let raised = Rect {
+                y: rect.y - lift,
+                ..*rect
+            };
+            let mut shown = profile.fit_icon(raised, self.height, self.rest_icon, padding);
+            shown.y += lift;
+            *rect = shown;
+        }
+        if arrange_end {
+            wave::compact_end_icons(
+                &profile,
+                layout,
+                &mut state.rects,
+                state.wave_center,
+                self.rest_icon,
+                self.height,
+                padding,
+                lifts,
+            );
+        }
+        Some(profile)
+    }
+
+    pub(crate) fn prepare_gpu_lens(&self, keep: bool) -> Result<bool> {
+        let Some(sprite) = &self.gpu_lens else {
+            return Ok(false);
+        };
+        let previous = self.gpu_keep_profile.replace(keep);
+        if previous == keep {
+            return Ok(true);
+        }
+        if !keep {
+            self.gpu_layer_visible.set(false);
+            self.gpu_profile.replace(None);
+            sprite.SetIsVisible(false)?;
+            sprite.SetBrush(None::<&CompositionBrush>)?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn show_gpu_lens(
+        &self,
+        brush: &CompositionSurfaceBrush,
+        size: [u32; 2],
+    ) -> Result<bool> {
+        let Some(lens) = &self.gpu_lens else {
+            return Ok(false);
+        };
+        if !self.gpu_keep_profile.get() {
+            return Ok(false);
+        }
+        lens.SetSize(v2(size[0] as f32, size[1] as f32))?;
+        lens.SetBrush(brush)?;
+        lens.SetIsVisible(true)?;
+        self.gpu_layer_visible.set(true);
+        Ok(true)
+    }
+
+    pub(crate) fn gpu_lens_visible(&self) -> bool {
+        self.gpu_layer_visible.get()
+    }
+
+    pub(crate) fn gpu_lens_uniforms(
+        &self,
+        size: [u32; 2],
+        width: f32,
+        bend: f32,
+        spectral: f32,
+        uploaded_row: Option<(u64, [u32; 2])>,
+        row: &mut Vec<[f32; 4]>,
+    ) -> Option<(
+        muelle_shell::lens_gpu::LensUniforms,
+        Option<(u64, [u32; 2])>,
+    )> {
+        let saved = self.gpu_profile.borrow();
+        let (pane, profile) = saved.as_ref()?;
+        let mut params = muelle_shell::lens_gpu::LensUniforms::rounded(
+            size,
+            [pane.x, pane.y, pane.width, pane.height],
+            self.radius,
+            width,
+            bend,
+            spectral,
+            0.59,
+        );
+        row.clear();
+        let mut row_changed = None;
+        if let Some(profile) = profile {
+            let vertical = self.frame.edge.is_vertical();
+            params.flags |= 4;
+            if vertical {
+                params.flags |= 8;
+            }
+            let next_key = (self.gpu_profile_generation.get(), size);
+            if uploaded_row == Some(next_key) {
+                return Some((params, None));
+            }
+            row_changed = Some(next_key);
+            for index in 0..size[0].max(size[1]) {
+                let along = index as f32 + 0.5;
+                let (x, y) = if vertical { (0.5, along) } else { (along, 0.5) };
+                let (u, _) = self.frame.to_dock(x, y);
+                if u < profile.left + 0.05 || u > profile.right - 0.05 {
+                    row.push([0.0; 4]);
+                    continue;
+                }
+                let v = profile.limits_at(u, self.height).0;
+                let a = (u - 0.3).max(profile.left);
+                let b = (u + 0.3).min(profile.right);
+                let slope = (profile.limits_at(b, self.height).0
+                    - profile.limits_at(a, self.height).0)
+                    / (b - a);
+                let (x, y) = self.frame.point(u, v);
+                let (nx, ny) = self.frame.point(u + slope, v - 1.0);
+                let (nx, ny) = (nx - x, ny - y);
+                let len = nx.hypot(ny).max(0.001);
+                row.push([if vertical { x } else { y }, nx / len, ny / len, 1.0]);
+            }
+        }
+        Some((params, row_changed))
+    }
+
+    pub(crate) fn rendered_icon(&self, index: usize) -> Option<Rect> {
+        self.fitted_icons.borrow().get(index).copied()
+    }
+
+    #[cfg(test)]
     pub fn apply(&self, frame: &Frame<'_>) -> Result<()> {
+        let profile = self.wave_profile(frame.state, frame.wave);
+        self.apply_prepared(frame, profile.as_ref())
+    }
+
+    /// - `lifts`: how far each slot rises above its resting position (bounce).
+    /// - `snap`: whether to align to pixels; fractional positions during movement.
+    pub(crate) fn apply_prepared(
+        &self,
+        frame: &Frame<'_>,
+        profile: Option<&WaveProfile>,
+    ) -> Result<()> {
         let Frame {
             state,
             hovered,
@@ -1699,6 +2241,7 @@ impl Scene {
             show_labels,
             wave,
         } = *frame;
+        debug_assert!(profile.is_none() || wave.enabled);
         let fit = |value: f32| if snap { value.round() } else { value };
         let place = |rect: Rect| self.frame.rect(rect);
         let (slide_x, slide_y) = self.frame.outward(slide);
@@ -1711,10 +2254,11 @@ impl Scene {
             ))
         }))?;
 
+        let (left, right) = profile.map_or((state.left, state.right), |p| (p.left, p.right));
         let base_plate = place(Rect {
-            x: fit(state.left),
+            x: fit(left),
             y: 0.0,
-            width: fit(state.right - state.left),
+            width: fit(right - left),
             height: self.height,
         });
         let base_size = v2(base_plate.width, base_plate.height);
@@ -1722,22 +2266,43 @@ impl Scene {
         self.shadow_host.SetSize(base_size)?;
         self.shadow_host.SetOffset(base_offset)?;
 
-        let profile = wave::compute_profile(
-            state,
-            self.height,
-            self.radius,
-            self.rest_top,
-            self.rest_icon,
-            wave,
-        );
-        if let Some(profile) = profile.filter(|p| p.top_ext > 0.25) {
+        let wave_plate = profile.map(|profile| {
             let top_ext = profile.top_ext.ceil() + 1.0;
-            let plate = place(Rect {
-                x: fit(state.left),
+            place(Rect {
+                x: fit(profile.left),
                 y: -top_ext,
-                width: fit(state.right - state.left),
+                width: fit(profile.right - profile.left),
                 height: self.height + top_ext,
-            });
+            })
+        });
+        let pane = wave_plate.unwrap_or(base_plate);
+        if self.gpu_keep_profile.get()
+            && let Some(lens) = &self.gpu_lens
+        {
+            let changed = self
+                .gpu_profile
+                .borrow()
+                .as_ref()
+                .is_none_or(|(last, old)| *last != pane || old.as_ref() != profile);
+            if changed {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                self.gpu_profile_generation
+                    .set(NEXT.fetch_add(1, Ordering::Relaxed));
+                self.gpu_profile.replace(Some((pane, profile.cloned())));
+                lens.SetOffset(v3(-pane.x, -pane.y))?;
+            }
+        }
+        if !self.lens_lights.is_empty() && self.lens_light_frame.get() != Some((base_plate, pane)) {
+            for light in &self.lens_lights {
+                let (start, end) =
+                    lens_light_points(self.frame.edge, base_plate, pane, light.along);
+                light.brush.SetStartPoint(start)?;
+                light.brush.SetEndPoint(end)?;
+            }
+            self.lens_light_frame.set(Some((base_plate, pane)));
+        }
+        if let Some((profile, plate)) = profile.zip(wave_plate) {
             let size = v2(plate.width, plate.height);
             let offset = v3(plate.x, plate.y);
             self.glass_visual.SetSize(size)?;
@@ -1749,33 +2314,37 @@ impl Scene {
                 &self.d2d_factory,
                 &self.frame,
                 plate,
-                state.left,
-                state.right,
                 self.height,
-                self.radius,
-                &profile,
+                profile,
                 0.0,
-            )?;
-            let rim_d2d = wave::build_d2d_wave_geometry(
-                &self.d2d_factory,
-                &self.frame,
-                plate,
-                state.left,
-                state.right,
-                self.height,
-                self.radius,
-                &profile,
-                self.stroke / 2.0,
             )?;
             self.wave_clip_geometry
                 .SetPath(&wave::to_composition_path(clip_d2d)?)?;
             if self.stroke > 0.0 {
+                let rim_d2d = wave::build_d2d_wave_geometry(
+                    &self.d2d_factory,
+                    &self.frame,
+                    plate,
+                    self.height,
+                    profile,
+                    self.stroke / 2.0,
+                )?;
                 self.wave_rim_geometry
                     .SetPath(&wave::to_composition_path(rim_d2d)?)?;
             }
             if !self.using_wave.get() {
                 self.glass_visual.SetClip(&self.wave_clip)?;
-                self.rim_shape.SetGeometry(&self.wave_rim_geometry)?;
+                if self.stroke > 0.0 {
+                    self.rim_shape.SetGeometry(&self.wave_rim_geometry)?;
+                }
+                if let Some(bevel) = &self.bevel {
+                    for shape in bevel {
+                        shape.SetGeometry(&self.wave_clip_geometry)?;
+                    }
+                }
+                for shape in self.lens_accents.iter().flatten() {
+                    shape.SetGeometry(&self.wave_clip_geometry)?;
+                }
                 self.using_wave.set(true);
             }
         } else {
@@ -1785,7 +2354,17 @@ impl Scene {
             self.rim_visual.SetOffset(base_offset)?;
             if self.using_wave.get() {
                 self.glass_visual.SetClip(&self.outline_clip)?;
-                self.rim_shape.SetGeometry(&self.rim_geometry)?;
+                if self.stroke > 0.0 {
+                    self.rim_shape.SetGeometry(&self.rim_geometry)?;
+                }
+                if let Some(bevel) = &self.bevel {
+                    for shape in bevel {
+                        shape.SetGeometry(&self.outline)?;
+                    }
+                }
+                for shape in self.lens_accents.iter().flatten() {
+                    shape.SetGeometry(&self.outline)?;
+                }
                 self.using_wave.set(false);
             }
             self.outline.SetSize(base_size)?;
@@ -1793,6 +2372,8 @@ impl Scene {
                 .SetSize(v2(base_size.X - self.stroke, base_size.Y - self.stroke))?;
         }
 
+        let mut fitted = self.fitted_icons.borrow_mut();
+        fitted.clear();
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {
                 x,
@@ -1805,6 +2386,12 @@ impl Scene {
                 Some(drag) => (drag.center.0 - width / 2.0, drag.center.1 - height / 2.0),
                 None => (x, y - lifts.get(index).copied().unwrap_or(0.0)),
             };
+            fitted.push(Rect {
+                x,
+                y,
+                width,
+                height,
+            });
             // In dock coordinates up to here; from here on, in the window.
             let dot = place(Rect {
                 x: x + (width - self.indicator_size) / 2.0,

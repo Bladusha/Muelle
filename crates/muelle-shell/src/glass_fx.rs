@@ -6,11 +6,11 @@ use std::sync::RwLock;
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
-    IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+    IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
 };
 use windows::UI::Composition::{
-    CompositionBrush, CompositionEffectBrush, CompositionEffectSourceParameter,
-    CompositionStretch, CompositionSurfaceBrush, Compositor,
+    CompositionBrush, CompositionEffectBrush, CompositionEffectSourceParameter, CompositionStretch,
+    CompositionSurfaceBrush, Compositor,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct2D::{
@@ -127,7 +127,8 @@ fn try_create_effect_backdrop(
         let sigma: IPropertyValue =
             PropertyValue::CreateSingle((blur_radius / 3.0).clamp(0.0, 40.0))?.cast()?;
         let opt: IPropertyValue =
-            PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?.cast()?;
+            PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?
+                .cast()?;
         let border: IPropertyValue = PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD)?.cast()?;
         let blur = D2D1Effect::new(
             h!("GaussianBlur"),
@@ -162,6 +163,37 @@ pub fn create_backdrop_brush(
         Ok(brush) => Ok(brush),
         Err(_) => Ok(host.cast()?),
     }
+}
+
+/// A diagnostic fixed affine translation of the live host backdrop. Successful
+/// creation proves only graph support, not that visible pixels were refracted.
+pub fn try_translated_host_brush(
+    compositor: &Compositor,
+    dx: f32,
+    dy: f32,
+) -> Result<CompositionBrush> {
+    use windows::Win32::Graphics::Direct2D::CLSID_D2D12DAffineTransform;
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err(E_INVALIDARG.into());
+    }
+    let source = CompositionEffectSourceParameter::Create(h!("Backdrop"))?;
+    let matrix = [1.0, 0.0, 0.0, 1.0, dx, dy];
+    let props = vec![
+        PropertyValue::CreateUInt32(1)? // D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR
+            .cast()?,
+        PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD)?.cast()?,
+        PropertyValue::CreateSingleArray(&matrix)?.cast()?,
+        PropertyValue::CreateSingle(0.0)?.cast()?,
+    ];
+    let affine = D2D1Effect::new(
+        h!("AffineProbe"),
+        CLSID_D2D12DAffineTransform,
+        props,
+        vec![source.cast()?],
+    );
+    let brush = compositor.CreateEffectFactory(&affine)?.CreateBrush()?;
+    brush.SetSourceParameter(h!("Backdrop"), &compositor.CreateHostBackdropBrush()?)?;
+    brush.cast()
 }
 
 /// Refreshes the underlying `HostBackdropBrush` source on a GPU effect brush.

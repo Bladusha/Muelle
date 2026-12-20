@@ -341,7 +341,7 @@ impl App {
     pub(super) fn wave_config(&self) -> crate::scene::WaveConfig {
         crate::scene::WaveConfig {
             enabled: self.config.dock_wave_background,
-            strength: self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0,
+            clearance: self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0,
             spread: self.config.dock_wave_spread.clamp(50, 180) as f32 / 100.0,
         }
     }

@@ -158,6 +158,81 @@ pub enum Appearance {
     Auto,
 }
 
+/// Optional dock lens controls; disabled by default for existing profiles.
+/// Glow and a colored edge glint are separate from physical backdrop sampling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LensStyle {
+    pub enabled: bool,
+    pub strength: u8,
+    pub width_tenths: u16,
+    pub fade: u8,
+    pub glow: u8,
+    pub glow_width_tenths: u16,
+    pub spectral: u8,
+    pub spectral_width_tenths: u16,
+    /// Real GPU channel separation, independent from the decorative glint.
+    pub dispersion: u8,
+}
+
+impl Default for LensStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: 35,
+            width_tenths: 100,
+            fade: 72,
+            glow: 22,
+            glow_width_tenths: 55,
+            spectral: 0,
+            spectral_width_tenths: 9,
+            dispersion: 60,
+        }
+    }
+}
+
+impl LensStyle {
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.strength = self.strength.min(100);
+        self.width_tenths = self.width_tenths.clamp(80, 240);
+        self.fade = self.fade.min(100);
+        self.glow = self.glow.min(100);
+        self.glow_width_tenths = self.glow_width_tenths.clamp(20, 100);
+        self.spectral = self.spectral.min(100);
+        self.dispersion = self.dispersion.min(100);
+        self.spectral_width_tenths = self.spectral_width_tenths.clamp(5, 25);
+        self
+    }
+
+    #[must_use]
+    pub fn width_dip(self) -> f32 {
+        f32::from(self.width_tenths.clamp(80, 240)) * 0.1
+    }
+
+    #[must_use]
+    pub fn max_shift_dip(self) -> f32 {
+        (0.42 * self.width_dip()).min(8.0) * (f32::from(self.strength.min(100)) * 0.01)
+    }
+
+    #[must_use]
+    pub fn bend_at(self, depth_dip: f32) -> f32 {
+        let t = depth_dip / self.width_dip();
+        if !t.is_finite() || !(0.0..1.0).contains(&t) {
+            return 0.0;
+        }
+        let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
+        let w = if t < 0.18 {
+            smooth(t / 0.18)
+        } else {
+            let v = 1.0 - smooth((t - 0.18) / 0.82);
+            let fade = 0.0045 * f32::from(self.fade.min(100));
+            v * (1.0 - fade + fade * v)
+        };
+        self.max_shift_dip() * w
+    }
+}
+
 /// Unified glass and border customization shared across all glass surfaces.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -185,6 +260,7 @@ pub struct GlassStyle {
     pub border_color: Option<String>,
     /// Directional specular gradient + subtle outer bevel definition. Default: true.
     pub border_specular: bool,
+    pub lens: LensStyle,
 }
 
 impl Default for GlassStyle {
@@ -201,6 +277,7 @@ impl Default for GlassStyle {
             border_opacity: 100,
             border_color: None,
             border_specular: true,
+            lens: LensStyle::default(),
         }
     }
 }
@@ -221,6 +298,7 @@ impl GlassStyle {
         self.border_color = self
             .border_color
             .filter(|c| crate::parse_hex_color(c).is_some());
+        self.lens = self.lens.sanitized();
         self
     }
 }
@@ -228,6 +306,70 @@ impl GlassStyle {
 #[cfg(test)]
 mod glass_style_tests {
     use super::*;
+
+    #[test]
+    fn lens_migrates_without_touching_legacy_glass_overrides() -> serde_json::Result<()> {
+        let old: GlassStyle = serde_json::from_str(
+            r##"{"tintOpacity":0,"tintColor":"#0C1830","blurRadius":0,"saturation":200,"noise":0,"sheen":38,"borderSpecular":false,"borderOpacity":135}"##,
+        )?;
+        assert_eq!(old.lens, LensStyle::default());
+        assert_eq!(old.tint_opacity, Some(0));
+        assert_eq!(old.tint_color.as_deref(), Some("#0C1830"));
+        assert_eq!(
+            (old.blur_radius, old.saturation, old.noise, old.sheen),
+            (0, 200, 0, 38)
+        );
+        assert!(!old.border_specular);
+        assert_eq!(old.border_opacity, 135);
+        let parsed: GlassStyle = serde_json::from_str(
+            r#"{"lens":{"enabled":true,"strength":250,"widthTenths":900,"glow":250,"glowWidthTenths":300,"spectral":201,"spectralWidthTenths":0}}"#,
+        )?;
+        let parsed = parsed.sanitized();
+        assert_eq!(
+            parsed.lens,
+            LensStyle {
+                enabled: true,
+                strength: 100,
+                width_tenths: 240,
+                glow: 100,
+                glow_width_tenths: 100,
+                spectral: 100,
+                spectral_width_tenths: 5,
+                ..LensStyle::default()
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<GlassStyle>(&serde_json::to_string(&parsed)?)?,
+            parsed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn checked_refraction_range_has_no_spill_or_changing_gain_from_glow() {
+        let max = LensStyle {
+            strength: 100,
+            width_tenths: 200,
+            ..LensStyle::default()
+        };
+        let no_glow = LensStyle {
+            glow: 0,
+            spectral: 100,
+            ..max
+        };
+        let off = LensStyle { strength: 0, ..max };
+        assert_eq!(max.max_shift_dip(), 8.0);
+        assert!((max.bend_at(3.6) - 8.0).abs() < 0.00001);
+        for i in -10..=210 {
+            let d = i as f32 * 0.1;
+            let bend = max.bend_at(d);
+            assert!((0.0..=8.0).contains(&bend));
+            assert_eq!(no_glow.bend_at(d), bend);
+            assert_eq!(off.bend_at(d), 0.0);
+        }
+        assert_eq!(max.bend_at(f32::NAN), 0.0);
+        assert_eq!(max.bend_at(max.width_dip()), 0.0);
+    }
 
     #[test]
     fn glass_style_defaults_sanitize_and_round_trip() -> serde_json::Result<()> {
@@ -250,6 +392,7 @@ mod glass_style_tests {
             border_opacity: 400,
             border_color: Some("#AABBCC".to_owned()),
             border_specular: false,
+            lens: LensStyle::default(),
         }
         .sanitized();
         assert_eq!(dirty.blur_radius, 60);

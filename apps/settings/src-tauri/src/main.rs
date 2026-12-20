@@ -80,6 +80,23 @@ async fn set_config(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn lens_capture_state() -> muelle_shell::dock_link::LensCaptureState {
+    tauri::async_runtime::spawn_blocking(dock_link::lens_capture_state)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn start_lens_picker(width: u32, height: u32) -> Result<(), String> {
+    dock_link::start_lens_picker(width, height).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_lens_capture() -> Result<(), String> {
+    dock_link::stop_lens_capture().map_err(|e| e.to_string())
+}
+
 /// Read-only animation preference for the Settings view. Windows remains
 /// the source of truth; the dock owns status-item preference notifications.
 #[derive(Serialize)]
@@ -501,6 +518,9 @@ fn main() {
             get_autostart,
             set_autostart,
             windows_preferences,
+            lens_capture_state,
+            start_lens_picker,
+            stop_lens_capture,
             open_animation_settings,
             pick_folder,
             pick_clock_target,

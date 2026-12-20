@@ -28,7 +28,9 @@ mod folders;
 mod groups;
 mod icon_tiles;
 mod input;
+mod lens_capture;
 mod lifecycle;
+mod live_lens;
 mod menus;
 mod mirrors;
 mod preferences;
@@ -675,6 +677,7 @@ struct StageKey {
     density: DockDensity,
     max_scale: f32,
     magnify_range: u32,
+    focused_magnification: bool,
     indicators: bool,
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,
@@ -697,6 +700,12 @@ struct Stage {
     key: StageKey,
     window_zone: RECT,
     scene: Scene,
+    // Move the generated contour here after painting, for exact hover exit.
+    // The fixed resting plate is deliberately the only entry geometry.
+    ornament_outline: Option<crate::scene::WaveProfile>,
+    /// Frozen once when the pointer leaves the resting strip but remains
+    /// inside the drawn lens. Animation cannot move the release boundary.
+    ornament_grip: Option<(crate::scene::WaveProfile, Rect, f32)>,
     reorder: Option<ReorderMotion>,
     layout: Layout,
     weather_place: Option<crate::weather::Placement>,
@@ -723,6 +732,101 @@ impl Stage {
     /// negative away from the screen edge.
     fn to_dock(&self, point: POINT) -> (f32, f32) {
         self.frame.to_dock(point.x as f32, point.y as f32)
+    }
+
+    fn ornament_top(&self, x: f32) -> Option<f32> {
+        self.ornament_outline
+            .as_ref()
+            .map(|outline| outline.top_at(x, self.layout.height))
+    }
+
+    fn ornament_focus(
+        &mut self,
+        previous: f32,
+        along: f32,
+        across: f32,
+        slide: f32,
+        active: bool,
+    ) -> Option<f32> {
+        let width = self.layout.elastic_width;
+        let first = self
+            .layout
+            .slots
+            .iter()
+            .position(|s| s.kind == ItemKind::Icon)?;
+        let last = self
+            .layout
+            .slots
+            .iter()
+            .rposition(|s| s.kind == ItemKind::Icon)?;
+        let lower = self.layout.slots[first].rect.x - self.scale;
+        let tail = self.layout.slots[last].rect;
+        let upper = tail.x + tail.width + self.scale;
+        if (lower..=upper).contains(&along) {
+            self.ornament_grip = None;
+            let top = self.ornament_top(along);
+            return if input::ornament_depth(across, top, slide, self.scale, active) {
+                input::ornament_cursor(previous, along, width, self.scale, active)
+            } else {
+                None
+            };
+        }
+
+        // Empty rounded glass is not an app. Outside the stationary
+        // artwork strip, only a real already-visible end icon can retain
+        // the grip, and the same frozen rectangle keeps it from pulsing.
+        if active {
+            let frame = self
+                .ornament_grip
+                .as_ref()
+                .map(|(outline, art, slide)| (outline, *art, *slide))
+                .or_else(|| {
+                    let idx = if along < lower { first } else { last };
+                    Some((
+                        self.ornament_outline.as_ref()?,
+                        self.scene.rendered_icon(idx)?,
+                        slide,
+                    ))
+                });
+            if let Some((outline, art, shown_slide)) = frame {
+                let raw_y = across - shown_slide;
+                let halo = 4.0 * self.scale;
+                if along >= art.x - halo
+                    && along <= art.x + art.width + halo
+                    && raw_y >= art.y - halo
+                    && raw_y <= art.y + art.height + halo
+                    && outline.holds_at(along, raw_y, self.layout.height, halo)
+                {
+                    if self.ornament_grip.is_none() {
+                        self.ornament_grip = Some((outline.clone(), art, shown_slide));
+                    }
+                    return Some(previous);
+                }
+            }
+        }
+        self.ornament_grip = None;
+        None
+    }
+
+    /// An actual click resolves the visible artwork first, while the
+    /// ornament activation remains anchored to the stationary input span.
+    fn shown_icon_at(&self, along: f32) -> Option<usize> {
+        self.layout
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.kind == ItemKind::Icon)
+            .filter_map(|(i, _)| {
+                let rect = self.scene.rendered_icon(i)?;
+                let distance = (rect.x - along).max(along - rect.x - rect.width).max(0.0);
+                (distance <= self.gap * 0.5).then_some((
+                    i,
+                    distance,
+                    (rect.x + rect.width * 0.5 - along).abs(),
+                ))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+            .map(|hit| hit.0)
     }
 
     /// The screen box of a box in dock coordinates.

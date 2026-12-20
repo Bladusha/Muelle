@@ -369,9 +369,12 @@ impl App {
             self.amount.value,
             &stage.magnifier,
         );
-        let rect = state.rects.get(index)?;
+        let rect = stage
+            .scene
+            .rendered_icon(index)
+            .or_else(|| state.rects.get(index).copied())?;
         let gap = (stage.gap / 2.0).round() as i32;
-        Some(stage.beside(*rect, gap))
+        Some(stage.beside(rect, gap))
     }
 
     /// Where Start opens for the Start icon under the pointer.
@@ -383,8 +386,12 @@ impl App {
             self.amount.value,
             &stage.magnifier,
         );
-        let rect = state.rects.get(self.hovered?)?;
-        Some(stage.start_anchor(*rect))
+        let index = self.hovered?;
+        let rect = stage
+            .scene
+            .rendered_icon(index)
+            .or_else(|| state.rects.get(index).copied())?;
+        Some(stage.start_anchor(rect))
     }
 
     /// Takes a tap of the Windows key from Start, to open it on the display
@@ -490,7 +497,11 @@ impl App {
         );
         let target_entry = self.hovered.and_then(|index| {
             let entry = self.entries.get(index)?;
-            Some((entry.id.clone()?, entry.role, *state.rects.get(index)?))
+            let rect = stage
+                .scene
+                .rendered_icon(index)
+                .or_else(|| state.rects.get(index).copied())?;
+            Some((entry.id.clone()?, entry.role, rect))
         });
         let gap = (stage.gap / 2.0).round() as i32;
         let stage_placement = stage.menu_placement();

@@ -12,7 +12,13 @@ import {
   type DockAutoHideSpeed,
   type DockHidingMode,
   type GlassStyle,
+  type LensStyle,
+  type LensCaptureState,
+  lensCaptureState,
+  startLensPicker,
+  stopLensCapture,
   DEFAULT_GLASS,
+  DEFAULT_LENS,
   type IconStyle,
   type StartIconStyle,
   type GenieSpeed,
@@ -104,6 +110,26 @@ export function App() {
   // Keep the animation notice from flashing while the initial system read is pending.
   const animations = windowsPreferences?.animations ?? true;
   const [section, setSection] = useState<SectionId>("dock");
+
+  const [lensState, setLensState] = useState<LensCaptureState>("disconnected");
+  const [lensDisplay, setLensDisplay] = useState("");
+  const [lensCommandBusy, setLensCommandBusy] = useState(false);
+  const [lensCommandError, setLensCommandError] = useState(false);
+  const lensPanelVisible = section === "appearance" && config?.appearance === "liquidGlass" && config.glass?.lens?.enabled === true;
+  useEffect(() => {
+    if (!lensPanelVisible) return;
+    let done = false;
+    let timer = 0;
+    const read = async () => {
+      if (!document.hidden) {
+        const state = await lensCaptureState().catch(() => "disconnected" as const);
+        if (!done) setLensState(state);
+      }
+      if (!done) timer = window.setTimeout(read, 1000);
+    };
+    void read();
+    return () => { done = true; window.clearTimeout(timer); };
+  }, [lensPanelVisible]);
   const [weatherTarget, setWeatherTarget] = useState(0);
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState("");
@@ -469,6 +495,19 @@ export function App() {
   const usageManualSpacing = config.menuBarUsageManualSpacing ?? false;
   const playerShown = islandShown && config.menuBarMusic;
   const displays = windowsPreferences?.displays ?? [];
+  const expectedLensDisplay = displays.find(display => display.id === lensDisplay);
+  const canStopLens = ["choosing", "confirming", "starting", "active"].includes(lensState);
+  const runLensCommand = async (stop: boolean) => {
+    if (lensCommandBusy || (stop ? !canStopLens : lensState !== "ready" || !expectedLensDisplay)) return;
+    setLensCommandBusy(true);
+    setLensCommandError(false);
+    try {
+      if (stop) await stopLensCapture();
+      else if (expectedLensDisplay) await startLensPicker(expectedLensDisplay.width,expectedLensDisplay.height);
+      setLensState(await lensCaptureState());
+    } catch { setLensCommandError(true); }
+    finally { setLensCommandBusy(false); }
+  };
   const selectedDisplay = displays.find((display) => display.id.toLowerCase() === config.dockMonitor?.toLowerCase());
   const allDisplaysValue = "__all_displays__";
   const tileColorCount = Object.keys(config.iconTileColors ?? {}).length;
@@ -624,9 +663,14 @@ export function App() {
                 ) : null}
               </Card>
               {(() => {
-                const glass: GlassStyle = { ...DEFAULT_GLASS, ...(config.glass ?? {}) };
+                const lens: LensStyle = { ...DEFAULT_LENS, ...(config.glass?.lens ?? {}) };
+                const glass: GlassStyle = { ...DEFAULT_GLASS, ...(config.glass ?? {}), lens };
                 const updateGlass = (patch: Partial<GlassStyle>) =>
                   update({ glass: { ...glass, ...patch } });
+                const updateLens = (patch: Partial<LensStyle>) => updateGlass({ lens: { ...lens, ...patch } });
+                const formatLensWidth = (value: number) => (value / 10).toLocaleString(isRu ? "ru-RU" : "en-US", {
+                  minimumFractionDigits: 1, maximumFractionDigits: 1,
+                }) + " px";
                 return (
                   <>
                     <Card title={isRu ? "Стекло (едино для всех меню)" : "Glass Material (Unified Across All Menus)"}>
@@ -735,6 +779,109 @@ export function App() {
                         />
                       </Row>
                     </Card>
+
+                    {config.appearance === "liquidGlass" ? (
+                      <Card title={isRu ? "Чистая линза" : "Clear Lens"}>
+                        <Row
+                          label={isRu ? "Оптика кромки" : "Lens edge optics"}
+                          hint={isRu ? "Более прозрачное стекло и оптические блики по контуру дока." : "Clearer glass with optical highlights along the Dock’s contour."}
+                        >
+                          <Toggle
+                            label={isRu ? "Оптика кромки" : "Lens edge optics"}
+                            checked={lens.enabled}
+                            onChange={(enabled) => updateLens({ enabled })}
+                          />
+                        </Row>
+                        <SubRow label={isRu ? "Свечение кромки" : "Edge glow"} open={lens.enabled}>
+                          <Slider
+                            label={isRu ? "Свечение кромки" : "Edge glow"}
+                            value={lens.glow} min={0} max={100} unit="%"
+                            onChange={(glow) => updateLens({ glow })}
+                          />
+                        </SubRow>
+                        <SubRow label={isRu ? "Ширина свечения" : "Glow width"} open={lens.enabled && lens.glow > 0}>
+                          <Slider
+                            label={isRu ? "Ширина свечения" : "Glow width"}
+                            value={lens.glowWidthTenths} min={20} max={100} formatValue={formatLensWidth}
+                            onChange={(glowWidthTenths) => updateLens({ glowWidthTenths })}
+                          />
+                        </SubRow>
+                        <SubRow
+                          label={isRu ? "Спектральный блик" : "Spectral glint"}
+                          open={lens.enabled}
+                          hint={isRu ? "Цветной свет по кромке, без разделения цветов фона." : "Colored edge lighting, not separation of backdrop colors."}
+                        >
+                          <Slider
+                            label={isRu ? "Спектральный блик" : "Spectral glint"}
+                            value={lens.spectral} min={0} max={100} unit="%"
+                            onChange={(spectral) => updateLens({ spectral })}
+                          />
+                        </SubRow>
+                        <SubRow label={isRu ? "Ширина цветного блика" : "Spectral glint width"} open={lens.enabled && lens.spectral > 0}>
+                          <Slider
+                            label={isRu ? "Ширина цветного блика" : "Spectral glint width"}
+                            value={lens.spectralWidthTenths} min={5} max={25} formatValue={formatLensWidth}
+                            onChange={(spectralWidthTenths) => updateLens({ spectralWidthTenths })}
+                          />
+                        </SubRow>
+
+                        {lens.enabled ? (
+                          <>
+                            <Row
+                              label={isRu ? "Настоящее преломление фона" : "Live backdrop refraction"}
+                              hint={isRu ? "Сначала укажи экран, на котором расположен док. В окне Windows выбери этот экран целиком, не приложение." : "Choose the current Dock display here, then choose that entire display in the Windows picker."}
+                            >
+                              <select aria-label={isRu ? "Экран для линзы" : "Lens display"} value={lensDisplay}
+                                disabled={lensCommandBusy || canStopLens}
+                                onChange={event => setLensDisplay(event.target.value)}>
+                                <option value="">{isRu ? "Выбрать экран" : "Select display"}</option>
+                                {displays.map(display => (
+                                  <option key={display.id} value={display.id}>
+                                    {display.primary ? (isRu ? "Основной" : "Primary") : display.name} · {display.width}×{display.height}
+                                  </option>
+                                ))}
+                              </select>
+                              <button type="button" className="push"
+                                disabled={lensCommandBusy || (!canStopLens && (lensState !== "ready" || !expectedLensDisplay))}
+                                onClick={() => void runLensCommand(canStopLens)}>
+                                {canStopLens
+                                  ? (lensState === "active" ? (isRu ? "Остановить" : "Stop") : (isRu ? "Отменить" : "Cancel"))
+                                  : (isRu ? "Открыть выбор экрана" : "Open display picker")}
+                              </button>
+                            </Row>
+                            <p className="card-note row-hint" role="status">{(isRu ? {
+                              disconnected: "Нет связи с запущенным доком.",
+                              unsupported: "Преломление экрана недоступно в этой сборке или на этом устройстве.",
+                              ready: "Запустится только после твоего выбора и подтверждения. Без записи и передачи кадров.",
+                              choosing: "Выбери экран в окне Windows.",
+                              confirming: "Подтверди выбранный экран. Захват ещё не начался.",
+                              starting: "Покажи док, чтобы применить преломление.",
+                              active: "Преломление работает на выбранном экране.",
+                              stopping: "Останавливаю захват…",
+                            } : {
+                              disconnected: "The running Dock is not connected.",
+                              unsupported: "Display refraction is unavailable on this build or device.",
+                              ready: "Starts only after you choose and confirm a display. No frames saved or sent.",
+                              choosing: "Choose a display in the Windows picker.",
+                              confirming: "Confirm the display. Capture has not started.",
+                              starting: "Show the Dock to see refraction.",
+                              active: "Refraction is active on the selected display.",
+                              stopping: "Stopping capture…",
+                            })[lensState]}</p>
+                            {lensCommandError ? <p className="card-note" role="alert">{isRu ? "Не удалось выполнить команду. Проверь, что док запущен." : "The command failed. Check that the Dock is running."}</p> : null}
+                            <SubRow label={isRu ? "Сила преломления" : "Refraction strength"} open={lensState === "active" || lensState === "ready"}>
+                              <Slider label={isRu ? "Сила преломления" : "Refraction strength"} value={lens.strength} min={0} max={100} unit="%" onChange={strength => updateLens({ strength })} />
+                            </SubRow>
+                            <SubRow label={isRu ? "Ширина преломления" : "Refraction width"} open={lensState === "active" || lensState === "ready"}>
+                              <Slider label={isRu ? "Ширина преломления" : "Refraction width"} value={lens.widthTenths} min={80} max={240} formatValue={formatLensWidth} onChange={widthTenths => updateLens({ widthTenths })} />
+                            </SubRow>
+                            <SubRow label={isRu ? "Дисперсия фона" : "Backdrop dispersion"} open={lensState === "active" || lensState === "ready"}>
+                              <Slider label={isRu ? "Дисперсия фона" : "Backdrop dispersion"} value={lens.dispersion} min={0} max={100} unit="%" onChange={dispersion => updateLens({ dispersion })} />
+                            </SubRow>
+                          </>
+                        ) : null}
+                      </Card>
+                    ) : null}
                     <Card title={isRu ? "Обводка и кант (едино для всех меню)" : "Border & Rim (Unified Across All Menus)"}>
                       <Row
                         label={isRu ? "Показывать обводку стекла" : "Show glass border"}
@@ -1198,12 +1345,12 @@ export function App() {
                   />
                 </Row>
                 <SubRow
-                  label={isRu ? "Высота волны фона" : "Wave height"}
-                  hint={isRu ? "Насколько сильно подложка вытягивается за иконкой (100% — по высоте иконки)" : "How tall the glass wave rises relative to icon magnification"}
+                  label={isRu ? "Зазор над значками" : "Clearance above icons"}
+                  hint={isRu ? "При 0% стекло уже обводит увеличенные значки. Слайдер добавляет зазор, не меняя размер значков." : "At 0%, the glass still fits around enlarged icons. Increase to add clearance without changing icon size."}
                   open={config.dockWaveBackground ?? true}
                 >
                   <Slider
-                    label="Wave height"
+                    label={isRu ? "Зазор над значками" : "Clearance above icons"}
                     value={config.dockWaveStrength ?? 100}
                     min={0}
                     max={150}

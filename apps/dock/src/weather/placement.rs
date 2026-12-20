@@ -180,6 +180,7 @@ mod tests {
                 &Magnifier {
                     range: 210.0,
                     max_scale: 1.6,
+                    focused: false,
                 },
             );
             assert_eq!((state.left, state.right), (0.0, dock.width));
@@ -199,6 +200,7 @@ mod tests {
                 let mag = Magnifier {
                     range: 210.0 * scale,
                     max_scale: 1.6,
+                    focused: false,
                 };
                 for cursor in (0..dock.width as usize).step_by(11) {
                     let state = magnify(&dock, cursor as f32, 1.0, &mag);

@@ -63,10 +63,14 @@ impl App {
             self.amount.value,
             &stage.magnifier,
         );
-        let Some(rect) = state.rects.get(index) else {
+        let Some(rect) = stage
+            .scene
+            .rendered_icon(index)
+            .or_else(|| state.rects.get(index).copied())
+        else {
             return Ok(None);
         };
-        let anchor = stage.screen_rect(*rect);
+        let anchor = stage.screen_rect(rect);
         let (icon, scale) = (stage.icon.round(), stage.scale);
         let theme = Theme::new(stage.key.look);
         let (screen, edge) = (stage.key.screen, stage.frame.edge);

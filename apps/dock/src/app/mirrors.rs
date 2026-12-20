@@ -6,7 +6,7 @@ use anyhow::Result;
 use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Metrics, layout},
-    magnify::{Magnifier, magnify},
+    magnify::Magnifier,
     spring::Spring,
 };
 use muelle_shell::{
@@ -163,7 +163,8 @@ impl DockMirror {
         place(self.visual, &stage.window_zone, visible)?;
         // Away, only the strip at the screen edge brings it out, as the main
         // Dock's: windows under it take every other click.
-        let input_zone = if self.hovering {
+        let ornament_open = !stage.key.focused_magnification || self.amount.target > 0.0;
+        let input_zone = if self.hovering && ornament_open {
             &stage.hover_zone
         } else if self.slide.target == 1.0 {
             &stage.edge_zone
@@ -173,12 +174,16 @@ impl DockMirror {
         place(self.input, input_zone, visible)
     }
 
-    pub(super) fn render(&mut self, show_labels: bool, wave: crate::scene::WaveConfig) -> Result<()> {
+    pub(super) fn render(
+        &mut self,
+        show_labels: bool,
+        wave: crate::scene::WaveConfig,
+    ) -> Result<()> {
         let Some(stage) = &mut self.stage else {
             return Ok(());
         };
         let entries_len = stage.key.entries.len();
-        let state = magnify(
+        let mut state = wave.hover_magnify(
             &stage.layout,
             self.cursor,
             self.amount.value,
@@ -189,19 +194,38 @@ impl DockMirror {
             .then(|| state.icon_at(&stage.layout, self.cursor, stage.gap))
             .flatten()
             .filter(|&i| i < entries_len);
-        let lifts = vec![0.0; entries_len];
         let at_rest = self.amount.value == 0.0;
-        stage.scene.apply(&Frame {
-            state: &state,
-            hovered: self.hovered,
-            lifts: &lifts,
-            drag: None,
-            target: None,
-            slide: self.slide.value,
-            snap: at_rest,
-            show_labels,
+        let profile = stage.scene.fit_wave_icons(
+            &mut state,
+            &stage.layout,
+            &stage.magnifier,
+            self.cursor,
             wave,
-        })
+            &[],
+            None,
+            true,
+        );
+        if profile.is_some() && self.hovering && self.amount.target > 0.0 {
+            self.hovered = state
+                .icon_at(&stage.layout, self.cursor, stage.gap)
+                .filter(|&i| i < entries_len);
+        }
+        stage.scene.apply_prepared(
+            &Frame {
+                state: &state,
+                hovered: self.hovered,
+                lifts: &[],
+                drag: None,
+                target: None,
+                slide: self.slide.value,
+                snap: at_rest,
+                show_labels,
+                wave,
+            },
+            profile.as_ref(),
+        )?;
+        stage.ornament_outline = profile;
+        Ok(())
     }
 }
 
@@ -304,6 +328,7 @@ impl App {
             density: self.config.dock_density,
             max_scale,
             magnify_range,
+            focused_magnification: self.config.dock_wave_background,
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
             weather_compact: false,
@@ -367,6 +392,7 @@ impl App {
             Magnifier {
                 range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
+                focused: key.focused_magnification,
             }
             .max_growth()
         } else {
@@ -384,6 +410,7 @@ impl App {
         let magnifier = Magnifier {
             range: range_icons * (metrics.icon + metrics.gap),
             max_scale,
+            focused: key.focused_magnification,
         };
         let side_growth = (magnifier.max_growth() / 2.0).ceil();
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
@@ -433,13 +460,7 @@ impl App {
         } else {
             px(LABEL_ROOM)
         };
-        let wave_extra = if self.config.dock_wave_background {
-            let factor =
-                (self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0 - 1.0).max(0.0);
-            (rise * factor).ceil() + px(12.0)
-        } else {
-            0.0
-        };
+        let wave_extra = crate::scene::WaveConfig::maximum_extra(rise).ceil() + px(4.0);
         let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
         let window_zone = zone(room_x, room_top, room_x, room.max(margin));
         let window_frame = DockFrame::new(
@@ -514,6 +535,8 @@ impl App {
             key,
             window_zone,
             scene,
+            ornament_outline: None,
+            ornament_grip: None,
             reorder: None,
             magnifier,
             icon: metrics.icon,
@@ -524,7 +547,7 @@ impl App {
             rest_zone: zone(enter, enter, enter, enter.max(margin)),
             hover_zone: zone(
                 side_growth + leave,
-                rise + leave,
+                rise + leave + if magnifier.focused { wave_extra } else { 0.0 },
                 side_growth + leave,
                 leave.max(margin),
             ),
@@ -633,18 +656,28 @@ impl App {
         if mirror.fullscreen {
             return Ok(());
         }
-        let Some(stage) = &mirror.stage else {
+        let Some(stage) = &mut mirror.stage else {
             return Ok(());
         };
         let (along, across) = stage.to_dock(point);
-        let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * mirror.amount.value;
-        if mirror.hovering && across < -rise - LEAVE_HALO * stage.scale {
+        let (cap, _) = wave.hover_amounts(mirror.amount.value);
+        let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * cap;
+        if !wave.enabled && mirror.hovering && across < -rise - LEAVE_HALO * stage.scale {
             return self.mirror_mouse_leave(hwnd);
         }
-        mirror.cursor = along;
         let was_hovering = mirror.hovering;
+        let previous_target = mirror.amount.target;
+        let active = was_hovering && previous_target > 0.0;
+        let focus = if wave.enabled {
+            stage.ornament_focus(mirror.cursor, along, across, mirror.slide.value, active)
+        } else {
+            Some(along)
+        };
+        if let Some(cursor) = focus {
+            mirror.cursor = cursor;
+        }
         mirror.hovering = true;
-        mirror.amount.target = 1.0;
+        wave.retarget_hover(&mut mirror.amount, if focus.is_some() { 1.0 } else { 0.0 });
         // Its edge strip brings it out, as the main Dock's.
         mirror.slide.target = 0.0;
         let mut track = TRACKMOUSEEVENT {
@@ -656,7 +689,7 @@ impl App {
         unsafe {
             let _ = TrackMouseEvent(&mut track);
         }
-        if !was_hovering {
+        if !was_hovering || previous_target != mirror.amount.target {
             mirror.place_windows()?;
         }
         mirror.render(show_labels, wave)?;
@@ -675,7 +708,10 @@ impl App {
             return Ok(());
         }
         mirror.hovering = false;
-        mirror.amount.target = 0.0;
+        if let Some(stage) = &mut mirror.stage {
+            stage.ornament_grip = None;
+        }
+        wave.retarget_hover(&mut mirror.amount, 0.0);
         mirror.place_windows()?;
         mirror.render(show_labels, wave)?;
         self.last_frame = Instant::now();
@@ -693,8 +729,17 @@ impl App {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point).ok()? };
         let (along, _) = stage.to_dock(point);
-        let state = magnify(&stage.layout, along, mirror.amount.value, &stage.magnifier);
-        let idx = state.icon_at(&stage.layout, along, stage.gap)?;
+        let state = self.wave_config().hover_magnify(
+            &stage.layout,
+            along,
+            mirror.amount.value,
+            &stage.magnifier,
+        );
+        let idx = if stage.ornament_outline.is_some() {
+            stage.shown_icon_at(along)?
+        } else {
+            state.icon_at(&stage.layout, along, stage.gap)?
+        };
         stage
             .key
             .entries
@@ -711,11 +756,22 @@ impl App {
         // SAFETY: Writes only the local point.
         unsafe { GetCursorPos(&mut point).ok()? };
         let (along, _) = stage.to_dock(point);
-        let state = magnify(&stage.layout, along, mirror.amount.value, &stage.magnifier);
-        let rect = state
-            .rects
-            .get(state.icon_at(&stage.layout, along, stage.gap)?)?;
-        Some(stage.start_anchor(*rect))
+        let state = self.wave_config().hover_magnify(
+            &stage.layout,
+            along,
+            mirror.amount.value,
+            &stage.magnifier,
+        );
+        let index = if stage.ornament_outline.is_some() {
+            stage.shown_icon_at(along)?
+        } else {
+            state.icon_at(&stage.layout, along, stage.gap)?
+        };
+        let rect = stage
+            .scene
+            .rendered_icon(index)
+            .or_else(|| state.rects.get(index).copied())?;
+        Some(stage.start_anchor(rect))
     }
 
     fn mirror_click(&mut self, hwnd: HWND) -> Result<Option<Outside>> {

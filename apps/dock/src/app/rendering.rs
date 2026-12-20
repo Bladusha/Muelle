@@ -7,7 +7,7 @@ use muelle_core::{
     bounce,
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Metrics, Rect, layout},
-    magnify::{Magnified, Magnifier, magnify},
+    magnify::{Magnified, Magnifier},
     roster::is_separator_id,
 };
 use muelle_shell::{
@@ -240,6 +240,7 @@ impl App {
             density: self.config.dock_density,
             max_scale,
             magnify_range,
+            focused_magnification: self.config.dock_wave_background,
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
             weather_compact: self.config.weather_compact,
@@ -338,6 +339,7 @@ impl App {
             Magnifier {
                 range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
+                focused: key.focused_magnification,
             }
             .max_growth()
         } else {
@@ -372,6 +374,7 @@ impl App {
         let magnifier = Magnifier {
             range: range_icons * (metrics.icon + metrics.gap),
             max_scale,
+            focused: key.focused_magnification,
         };
 
         let side_growth = (magnifier.max_growth() / 2.0).ceil();
@@ -442,13 +445,7 @@ impl App {
         } else {
             px(LABEL_ROOM)
         };
-        let wave_extra = if self.config.dock_wave_background {
-            let factor =
-                (self.config.dock_wave_strength.clamp(0, 150) as f32 / 100.0 - 1.0).max(0.0);
-            (rise * factor).ceil() + px(12.0)
-        } else {
-            0.0
-        };
+        let wave_extra = crate::scene::WaveConfig::maximum_extra(rise).ceil() + px(4.0);
         let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
         let window_zone = zone(room_x, room_top, room_x, room.max(margin));
         let window_frame = DockFrame::new(
@@ -506,7 +503,9 @@ impl App {
             {
                 return None;
             }
-            let state = magnify(&dock, self.cursor, self.amount.value, &magnifier);
+            let state =
+                self.wave_config()
+                    .hover_magnify(&dock, self.cursor, self.amount.value, &magnifier);
             let offsets: Vec<f32> = key
                 .entries
                 .iter()
@@ -553,6 +552,8 @@ impl App {
             key,
             window_zone,
             scene,
+            ornament_outline: None,
+            ornament_grip: None,
             reorder,
             magnifier,
             icon: metrics.icon,
@@ -563,7 +564,7 @@ impl App {
             rest_zone: zone(enter, enter, enter, enter.max(margin)),
             hover_zone: zone(
                 side_growth + leave,
-                rise + leave,
+                rise + leave + if magnifier.focused { wave_extra } else { 0.0 },
                 side_growth + leave,
                 leave.max(margin),
             ),
@@ -631,7 +632,8 @@ impl App {
         place(self.visual, &stage.window_zone, visible)?;
         // Preserve the expanded input area if the cursor is already over the
         // dock (for example, after launching an app with a dock click).
-        let input_zone = if self.hovering || self.drag.is_some() {
+        let ornament_open = !stage.key.focused_magnification || self.amount.target > 0.0;
+        let input_zone = if (self.hovering && ornament_open) || self.drag.is_some() {
             &stage.hover_zone
         } else if self.config.hides_automatically() && self.slide.target == 1.0 {
             &stage.edge_zone
@@ -665,11 +667,16 @@ impl App {
     pub(super) fn render(&mut self) -> Result<()> {
         self.sync_companion();
         let wave = self.wave_config();
+        let gpu_lens_armed = super::live_lens::armed();
         let Some(stage) = &mut self.stage else {
+            if gpu_lens_armed {
+                super::live_lens::stop(self)?;
+            }
             self.sync_weather();
             return Ok(());
         };
-        let mut state = magnify(
+        let _ = stage.scene.prepare_gpu_lens(gpu_lens_armed)?;
+        let mut state = wave.hover_magnify(
             &stage.layout,
             self.cursor,
             self.amount.value,
@@ -688,7 +695,8 @@ impl App {
                 }
             }
         }
-        self.hovered = (self.hovering || self.pointed)
+        self.hovered = (self.hovering && (!wave.enabled || self.amount.target > 0.0)
+            || self.pointed)
             .then(|| pointed_at(&self.entries, &state, stage, self.cursor))
             .flatten();
 
@@ -758,26 +766,51 @@ impl App {
             && stage.reorder.is_none()
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
-        (stage.weather_place, stage.clock_place) =
-            super::clock::card_places(stage, self.clock.drag.as_ref(), state.right, slide);
-        stage.scene.apply(&Frame {
-            state: &state,
-            hovered: self.hovered.filter(|&index| {
-                self.preview.is_none() && !self.menu_open && open_group != Some(index)
-            }),
-            lifts: &lifts,
-            drag,
-            target,
-            slide,
-            snap: at_rest,
-            show_labels: self.config.show_labels,
+        let profile = stage.scene.fit_wave_icons(
+            &mut state,
+            &stage.layout,
+            &stage.magnifier,
+            self.cursor,
             wave,
-        })?;
+            &lifts,
+            drag.filter(|d| !d.ghost).map(|d| d.index),
+            drag.is_none() && stage.reorder.is_none() && !self.drag_over,
+        );
+        if profile.is_some()
+            && self.hovering
+            && self.amount.target > 0.0
+            && drag.is_none()
+            && !self.pointed
+            && !self.drag_over
+        {
+            self.hovered = pointed_at(&self.entries, &state, stage, self.cursor);
+        }
+        let right = profile.as_ref().map_or(state.right, |p| p.right);
+        (stage.weather_place, stage.clock_place) =
+            super::clock::card_places(stage, self.clock.drag.as_ref(), right, slide);
+        stage.scene.apply_prepared(
+            &Frame {
+                state: &state,
+                hovered: self.hovered.filter(|&index| {
+                    self.preview.is_none() && !self.menu_open && open_group != Some(index)
+                }),
+                lifts: &lifts,
+                drag,
+                target,
+                slide,
+                snap: at_rest,
+                show_labels: self.config.show_labels,
+                wave,
+            },
+            profile.as_ref(),
+        )?;
+        stage.ornament_outline = profile;
 
         let visible = !self.fullscreen;
         for (index, (entry, rect)) in self.entries.iter().zip(&state.rects).enumerate() {
             if let Some(hwnd) = entry.id.as_deref().and_then(window_of) {
-                let box_ = stage.window_frame.rect(*rect);
+                let rect = stage.scene.rendered_icon(index).unwrap_or(*rect);
+                let box_ = stage.window_frame.rect(rect);
                 let (slide_x, slide_y) = stage.window_frame.outward(slide);
                 let slot = (box_.x + slide_x, box_.y + slide_y, box_.width, box_.height);
                 let has_badge = self
@@ -800,6 +833,7 @@ impl App {
         }
         self.sync_weather();
         self.render_dock_mirrors()?;
+        super::live_lens::tick(self, false)?;
         Ok(())
     }
 }

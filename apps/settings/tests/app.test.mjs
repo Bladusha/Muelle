@@ -180,6 +180,31 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   };
 }
 
+test("wave clearance slider keeps zero available separately from the background toggle", async () => {
+  for (const [language, label] of [["en", "Clearance above icons"], ["ru", "Зазор над значками"]]) {
+    const view = fixture("dock", { language, dockWaveBackground: true, dockWaveStrength: 0 });
+    const cleanup = await view.mount();
+    try {
+      const row = () => [...elements(view.body())].find((node) =>
+        node.props.label === label && "open" in node.props);
+      const slider = () => [...elements(view.body())].find((node) =>
+        node.props.label === label && "value" in node.props);
+      assert.equal(row().props.open, true);
+      assert.equal(slider().props.value, 0);
+      assert.equal(slider().props.min, 0);
+      view.change(label, 2);
+      view.fire(32);
+      await settle();
+      assert.deepEqual(view.calls.at(-1), { dockWaveStrength: 2 });
+      view.change("Liquid wave dock background", false);
+      view.fire(32);
+      await settle();
+      assert.equal(row().props.open, false);
+      assert.deepEqual(view.calls.at(-1), { dockWaveBackground: false });
+    } finally { cleanup(); }
+  }
+});
+
 test("desktop previews retry on focus and follow a changed Windows wallpaper", async () => {
   let image = null;
   let reads = 0;

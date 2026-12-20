@@ -19,6 +19,7 @@ pub mod imagery;
 pub mod jumplist;
 pub mod keyboard;
 pub mod launcher;
+pub mod lens_gpu;
 pub mod log;
 pub mod menu_icon;
 pub mod monitor;

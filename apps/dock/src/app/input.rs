@@ -61,6 +61,46 @@ pub(super) fn cycle_target(windows: &[isize], click_shows_windows: bool) -> Opti
     windows.last().copied()
 }
 
+/// The reveal HWND includes generous spare room around the dock. The ornament
+/// follows only the stationary app span; animated icon/card bounds cannot
+/// hold it open or change its hover target under a stationary mouse.
+pub(super) fn ornament_cursor(
+    previous: f32,
+    along: f32,
+    elastic_width: f32,
+    scale: f32,
+    active: bool,
+) -> Option<f32> {
+    let edge_halo = if active { 4.0 * scale } else { 0.0 };
+    if along < -edge_halo || along > elastic_width + edge_halo {
+        return None;
+    }
+    let raw = along.clamp(0.0, elastic_width);
+    if !active {
+        return Some(raw);
+    }
+    // A continuous play filter ignores 1px alternating hardware jitter, but
+    // tracks real movement without a timer or another animation spring.
+    let delta = raw - previous;
+    let deadband = (1.1 * scale).max(1.05);
+    Some((previous + delta.signum() * (delta.abs() - deadband).max(0.0)).clamp(0.0, elastic_width))
+}
+
+/// Above the resting plate, only the previous visible contour can retain an
+/// existing hover. It cannot start one: otherwise a contracting shoulder
+/// can repeatedly lose and regain a stationary pointer.
+pub(super) fn ornament_depth(
+    across: f32,
+    top: Option<f32>,
+    slide: f32,
+    scale: f32,
+    active: bool,
+) -> bool {
+    // The fixed plate remains a valid entry AND retain region even while
+    // the dock is sliding in. A visual cap can only extend that region.
+    across >= -scale || (active && across >= top.unwrap_or(0.0).min(0.0) + slide - 4.0 * scale)
+}
+
 impl App {
     pub(super) fn on_mouse_move(&mut self) -> Result<()> {
         // A player or browser can enter full screen without changing focus.
@@ -94,12 +134,14 @@ impl App {
             self.cursor = along;
             return self.drag_to(point);
         }
-        let Some(stage) = &self.stage else {
+        let wave = self.wave_config();
+        let Some(stage) = &mut self.stage else {
             return Ok(());
         };
 
-        // Keep the active-area boundary aligned with the icons as they grow.
-        let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * self.amount.value;
+        // Keep the active-area boundary aligned with the glass-led motion.
+        let (cap, _) = wave.hover_amounts(self.amount.value);
+        let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * cap;
         let (along, across) = stage.to_dock(point);
         // The fixed cards occupy the same Dock input bounds, but must never
         // start icon magnification when Windows routes a move here.
@@ -119,17 +161,35 @@ impl App {
                 .0;
             along >= start.min(end)
         });
-        if self.hovering && across < -rise - LEAVE_HALO * stage.scale {
+        if !wave.enabled && self.hovering && across < -rise - LEAVE_HALO * stage.scale {
             return self.on_mouse_leave();
         }
 
-        self.cursor = along;
-        let amount = if over_weather { 0.0 } else { 1.0 };
+        let active = self.hovering && self.amount.target > 0.0;
+        let focus = if wave.enabled {
+            // Fixed-tail cards own their HWND; animated card positions never
+            // start the wave. The drawn area only retains an active hover.
+            stage.ornament_focus(
+                self.cursor,
+                along,
+                across,
+                self.slide.value * stage.slide_distance,
+                active,
+            )
+        } else {
+            (!over_weather).then_some(along)
+        };
+        if let Some(cursor) = focus {
+            self.cursor = cursor;
+        } else if !wave.enabled {
+            self.cursor = along;
+        }
+        let amount = if focus.is_some() { 1.0 } else { 0.0 };
         if !self.hovering || self.amount.target != amount || self.slide.target != 0.0 {
             // Every part of the reveal strip opens the Dock. The weather tail
             // holds it open without magnifying apps; it is not a pointer exit.
             self.hovering = true;
-            self.amount.target = amount;
+            wave.retarget_hover(&mut self.amount, amount);
             self.slide.target = 0.0;
             self.last_frame = Instant::now();
             // SAFETY: Timer on our own window; killing a timer that is not set is harmless.
@@ -230,11 +290,14 @@ impl App {
             return Ok(());
         }
         self.hovering = false;
+        if let Some(stage) = &mut self.stage {
+            stage.ornament_grip = None;
+        }
         self.cancel_preview_dwell();
         if self.preview.is_none() {
             self.close_preview();
         }
-        self.amount.target = 0.0;
+        self.wave_config().retarget_hover(&mut self.amount, 0.0);
         self.last_frame = Instant::now();
         if self.config.hides_automatically() {
             // SAFETY: Timer on our own window.
@@ -300,7 +363,19 @@ impl App {
                 return Ok(None);
             }
         }
+        let shown = self
+            .stage
+            .as_ref()
+            .filter(|stage| stage.ornament_outline.is_some())
+            .map(|stage| stage.shown_icon_at(stage.to_dock(point).0));
         self.hover_at(point)?;
+        if let Some(hit) = shown {
+            self.hovered = hit.or(self.hovered.filter(|&index| {
+                self.entries
+                    .get(index)
+                    .is_some_and(|entry| entry.role == Role::Separator)
+            }));
+        }
         self.track_leave()?;
         Ok(Some(point))
     }
@@ -455,7 +530,83 @@ impl App {
 
 #[cfg(test)]
 mod activation_tests {
-    use super::{cycle_target, group_is_foreground};
+    use super::{cycle_target, group_is_foreground, ornament_cursor, ornament_depth};
+
+    #[test]
+    fn ornament_exits_the_shape_above_a_low_shoulder_and_cannot_rearm_there() {
+        for scale in [1.0, 1.5, 2.0] {
+            let at = -22.0 * scale;
+            // Same physical pointer and same wide HWND: retain over the
+            // drawn peak, then leave when the actual local shoulder is flat.
+            assert!(ornament_depth(at, Some(-24.0 * scale), 0.0, scale, true));
+            assert!(!ornament_depth(at, Some(-10.0 * scale), 0.0, scale, true));
+            for top in [-24.0, -70.0, -140.0, 0.0] {
+                assert!(!ornament_depth(at, Some(top * scale), 0.0, scale, false));
+            }
+            assert!(ornament_depth(
+                -0.5 * scale,
+                Some(-80.0 * scale),
+                45.0 * scale,
+                scale,
+                false
+            ));
+            assert!(ornament_depth(
+                2.0 * scale,
+                Some(10.0 * scale),
+                45.0 * scale,
+                scale,
+                true
+            ));
+        }
+    }
+
+    #[test]
+    fn ornament_exits_the_stable_app_span_without_touching_the_reveal_area() {
+        let w = 906.0;
+        let mut cursor = 847.5;
+        for i in 0..180 {
+            let jitter = if i % 2 == 0 { -1.0 } else { 1.0 };
+            cursor = ornament_cursor(cursor, 847.5 + jitter, w, 1.0, true).unwrap();
+            assert_eq!(cursor, 847.5);
+        }
+        // This is still in the old, oversized physical hit window.
+        assert_eq!(ornament_cursor(cursor, -24.0, w, 1.0, true), None);
+        assert_eq!(ornament_cursor(cursor, w + 24.0, w, 1.0, true), None);
+        assert_eq!(ornament_cursor(cursor, -2.0, w, 1.0, false), None);
+        assert_eq!(ornament_cursor(cursor, 0.0, w, 1.0, false), Some(0.0));
+        assert_eq!(ornament_cursor(cursor, w, w, 1.0, false), Some(w));
+        let raw = 29.0;
+        assert_eq!(ornament_cursor(cursor, raw, w, 2.0, false), Some(raw));
+    }
+
+    #[test]
+    fn ornament_leaves_at_either_end_and_settles_without_moving_its_last_anchor() {
+        use crate::scene::WaveConfig;
+        use muelle_core::spring::Spring;
+        let wave = WaveConfig {
+            enabled: true,
+            ..WaveConfig::default()
+        };
+        let w = 906.0;
+        for (start, outside) in [(31.0, -24.0), (w - 31.0, w + 24.0)] {
+            let mut cursor = start;
+            let mut motion = Spring::at(1.0, 28.0);
+            let mut prev = (1.0, 1.0);
+            for _ in 0..240 {
+                let focus = ornament_cursor(cursor, outside, w, 1.0, motion.target > 0.0);
+                if let Some(next) = focus {
+                    cursor = next;
+                }
+                wave.retarget_hover(&mut motion, if focus.is_some() { 1.0 } else { 0.0 });
+                motion.step(1.0 / 120.0);
+                let next = wave.hover_amounts(motion.value);
+                assert!(next.0 <= prev.0 && next.1 <= prev.1 && next.0 >= next.1);
+                prev = next;
+            }
+            assert_eq!(cursor, start);
+            assert_eq!(prev, (0.0, 0.0));
+        }
+    }
     use windows::{
         Win32::{
             Foundation::HWND,

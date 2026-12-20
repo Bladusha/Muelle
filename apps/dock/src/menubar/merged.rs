@@ -211,13 +211,6 @@ pub(super) fn merged_surface(
         fill.SetMask(&outline)?;
         add_visual(c, &content, &fill.cast()?, 0.0, 0.0, width, total)?;
 
-        if let Some(coating) = theme.lens_coating(gfx)? {
-            let masked = c.CreateMaskBrush()?;
-            masked.SetSource(&coating)?;
-            masked.SetMask(&outline)?;
-            add_visual(c, &content, &masked.cast()?, 0.0, 0.0, width, total)?;
-        }
-
         // Only a line along the edge, so translucent themes never get
         // double-tinted by a second filled silhouette.
         let rim_stroke = theme.effective_stroke(scale);

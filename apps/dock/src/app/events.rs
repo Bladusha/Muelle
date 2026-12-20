@@ -820,7 +820,37 @@ pub(super) unsafe extern "system" fn wndproc(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if msg >= 0xc000 {
+        let [pick, stop, status] = muelle_shell::dock_link::lens_messages();
+        if msg == status && status != 0 {
+            let code = super::live_lens::status();
+            if code <= 1 {
+                // Async preflight — a synchronous IPC status query never blocks on a device.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        super::live_lens::PREFLIGHT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            return LRESULT(code as isize);
+        }
+        if msg == pick && pick != 0 {
+            with_app("elegir pantalla para la lente", |app| {
+                super::live_lens::pick(app, w.0, l.0 as usize)
+            });
+            return LRESULT(0);
+        }
+        if msg == stop && stop != 0 {
+            with_app("detener la lente de pantalla", super::live_lens::stop);
+            return LRESULT(0);
+        }
+    }
     match msg {
+        super::live_lens::PREFLIGHT => with_app("capacidad de lente", super::live_lens::preflight),
+        super::live_lens::WAKE => with_app("cuadro GPU de la lente", super::live_lens::on_wake),
         WM_TIMER if w.0 == super::backdrops::STARTUP_TIMER => {
             with_app(
                 "recuperación inicial del cristal",
@@ -927,6 +957,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 Ok(())
             });
             if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED) {
+                with_app("pantalla de la lente cambio", super::live_lens::stop);
                 DISPLAYS_CHANGED.store(true, Ordering::Relaxed);
                 with_app("pantalla de la mascota", |app| {
                     app.stop_mascot();
@@ -1030,6 +1061,7 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_TIMER if w.0 == BREAK_TIMER => with_app("descanso", App::break_tick),
         // Unlocked: maybe the first time today (see `App::welcome`).
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_LOCK as usize => {
+            with_app("detener captura por bloqueo", super::live_lens::stop);
             with_app("pausar mascota", |app| {
                 app.companion_locked(true);
                 app.weather_locked(true);
@@ -1205,6 +1237,7 @@ pub(super) unsafe extern "system" fn wndproc(
             });
         }
         WM_DESTROY => {
+            with_app("cierre de lente", super::live_lens::stop);
             with_app("cierre del dock", |app| {
                 if let Some(bar) = &app.menubar {
                     bar.stop_local_music();

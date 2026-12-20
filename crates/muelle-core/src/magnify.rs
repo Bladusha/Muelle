@@ -1,8 +1,7 @@
 //! Continuous model: the dock behaves like an elastic band stretching around
 //! the cursor. Local stretch at distance `d` is `1 + a·f(d/R)`, where `f` is
-//! the inverted *smoothstep* curve. Since `f` is a polynomial, accumulated
-//! displacement has a closed form, so icons are positioned independently
-//! without jumps or overlap.
+//! either the inverted smoothstep or its focused variant. Both are polynomials
+//! with a closed-form integral, so icons move independently without jumps or overlap.
 
 use crate::layout::{ItemKind, Layout, Rect};
 
@@ -13,26 +12,39 @@ pub struct Magnifier {
     pub range: f32,
     /// Scale of the icon directly under the cursor (1.0 = no magnification).
     pub max_scale: f32,
+    /// Use a tighter falloff for a local glass contour around the pointed app.
+    pub focused: bool,
 }
 
 impl Magnifier {
     #[must_use]
     pub fn max_growth(&self) -> f32 {
-        // 2·R·F(1), where F(1) = 1/2.
-        (self.max_scale - 1.0) * self.range
+        // Width gain is twice the integral over the magnification radius.
+        let falloff_area = if self.focused { 2.0 / 3.0 } else { 1.0 };
+        (self.max_scale - 1.0) * self.range * falloff_area
     }
 }
 
 /// `f(d) = 1 − 3d² + 2d³`: 1 under the cursor, 0 from `d = 1` onward.
-fn falloff(d: f32) -> f32 {
+fn falloff(d: f32, focused: bool) -> f32 {
     let d = d.abs().min(1.0);
-    1.0 - 3.0 * d * d + 2.0 * d * d * d
+    if focused {
+        let q = 1.0 - d;
+        q * q * q * q * (1.0 + 4.0 * d)
+    } else {
+        1.0 - 3.0 * d * d + 2.0 * d * d * d
+    }
 }
 
 /// Integral of `falloff` from 0 to `u`, odd and clamped at ±1/2.
-fn falloff_integral(u: f32) -> f32 {
+fn falloff_integral(u: f32, focused: bool) -> f32 {
     let d = u.abs().min(1.0);
-    (d - d * d * d + d * d * d * d / 2.0).copysign(u)
+    let area = if focused {
+        d - d * d * d * (10.0 / 3.0 - d * (5.0 - d * (3.0 - 2.0 * d / 3.0)))
+    } else {
+        d - d * d * d + d * d * d * d / 2.0
+    };
+    area.copysign(u)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +53,9 @@ pub struct Magnified {
     pub left: f32,
     /// Right glass edge; expansion extends outward from the resting width.
     pub right: f32,
+    /// Elastic plate edges before icon spacing or reordering corrections.
+    pub wave_left: f32,
+    pub wave_right: f32,
     /// Magnified horizontal position of the cursor along the dock.
     pub wave_center: f32,
     /// Effective half-width of the magnification wave in magnified dock coordinates.
@@ -78,12 +93,13 @@ pub fn magnify(layout: &Layout, cursor: f32, amount: f32, magnifier: &Magnifier)
         (magnifier.max_scale - 1.0) * amount
     };
     let range = magnifier.range.max(f32::EPSILON);
-    let shift_of = |x: f32| strength * range * falloff_integral((x - cursor) / range);
+    let shift_of =
+        |x: f32| strength * range * falloff_integral((x - cursor) / range, magnifier.focused);
 
     let (shift_left, shift_right) = (shift_of(0.0), shift_of(layout.elastic_width));
     let centering = -(shift_left + shift_right) / 2.0;
 
-    let rects = layout
+    let mut rects: Vec<_> = layout
         .slots
         .iter()
         .map(|slot| {
@@ -91,7 +107,9 @@ pub fn magnify(layout: &Layout, cursor: f32, amount: f32, magnifier: &Magnifier)
             let rest_center = rest.x + rest.width / 2.0;
             let center = rest_center + shift_of(rest_center) + centering;
             let scale = match slot.kind {
-                ItemKind::Icon => 1.0 + strength * falloff((rest_center - cursor) / range),
+                ItemKind::Icon => {
+                    1.0 + strength * falloff((rest_center - cursor) / range, magnifier.focused)
+                }
                 ItemKind::Separator => 1.0,
             };
             let (width, height) = (rest.width * scale, rest.height * scale);
@@ -104,14 +122,52 @@ pub fn magnify(layout: &Layout, cursor: f32, amount: f32, magnifier: &Magnifier)
         })
         .collect();
 
+    let (side_room, pointer_offset) = if magnifier.focused && strength > 0.0 {
+        separate_focused_icons(&mut rects, cursor + centering)
+    } else {
+        (0.0, 0.0)
+    };
     Magnified {
-        left: shift_left + centering,
-        right: layout.width + shift_right + centering,
-        wave_center: cursor + centering,
-        wave_radius: range * (1.0 + 0.5 * strength),
+        left: shift_left + centering - side_room,
+        right: layout.width + shift_right + centering + side_room,
+        wave_left: shift_left + centering,
+        wave_right: layout.width + shift_right + centering,
+        wave_center: cursor + centering + pointer_offset,
+        wave_radius: range * (1.0 + strength * if magnifier.focused { 1.0 / 3.0 } else { 0.5 }),
         wave_strength: strength,
         rects,
     }
+}
+
+/// A tight curve slightly overestimates the sum of neighbouring icon widths
+/// in very compact, high-zoom docks. Spread just those overlapping pairs;
+/// widths and max zoom are untouched, and the offset is continuous in the
+/// pointer, including through the midpoint between two icons.
+fn separate_focused_icons(rects: &mut [Rect], pointer: f32) -> (f32, f32) {
+    let mut previous_right = f32::NEG_INFINITY;
+    let mut last_center = None::<(f32, f32)>;
+    let mut push = 0.0_f32;
+    let mut pointer_push = None;
+    for rect in rects.iter_mut() {
+        let center = rect.x + rect.width * 0.5;
+        push = push.max(previous_right - rect.x);
+        if pointer <= center && pointer_push.is_none() {
+            pointer_push = Some(last_center.map_or(push, |(x, offset)| {
+                let t = ((pointer - x) / (center - x).max(f32::EPSILON)).clamp(0.0, 1.0);
+                offset + (push - offset) * t
+            }));
+        }
+        rect.x += push;
+        previous_right = rect.x + rect.width;
+        last_center = Some((center, push));
+    }
+    let recenter = push * 0.5;
+    if push > 0.0 {
+        for rect in rects {
+            rect.x -= recenter;
+        }
+    }
+    (recenter, pointer_push.unwrap_or(push) - recenter)
 }
 
 #[cfg(test)]
@@ -123,6 +179,7 @@ mod tests {
     const MAGNIFIER: Magnifier = Magnifier {
         range: 210.0,
         max_scale: 1.6,
+        focused: false,
     };
 
     fn dock(icons: usize) -> Layout {
@@ -206,6 +263,75 @@ mod tests {
         let result = magnify(&rest, rest.width / 2.0, 1.0, &MAGNIFIER);
         let gain = result.right - result.left - rest.width;
         assert!((gain - MAGNIFIER.max_growth()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn focused_zoom_keeps_selected_size_and_limits_adjacent_growth() {
+        let rest = layout(
+            &[ItemKind::Icon; 17],
+            &Metrics {
+                gap: 16.0,
+                padding: 12.0,
+                ..M
+            },
+        );
+        let cursor = center(&rest.slots[8].rect);
+        let mode = Magnifier {
+            range: 96.0,
+            max_scale: 160.0 / 48.0,
+            focused: true,
+        };
+        let focused = magnify(&rest, cursor, 1.0, &mode);
+        let normal = magnify(
+            &rest,
+            cursor,
+            1.0,
+            &Magnifier {
+                focused: false,
+                ..mode
+            },
+        );
+        assert!((focused.rects[8].width - 160.0).abs() < 0.01);
+        assert!(focused.rects[9].width < 54.0 && normal.rects[9].width > 75.0);
+        assert!((focused.right - focused.left - rest.width - mode.max_growth()).abs() < 0.01);
+        for x in 0..=rest.width as usize {
+            let frame = magnify(&rest, x as f32, 1.0, &mode);
+            assert!(
+                frame
+                    .rects
+                    .windows(2)
+                    .all(|p| p[0].x + p[0].width <= p[1].x + 0.02)
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_focused_zoom_keeps_small_gap_icons_from_overlapping() {
+        let metrics = Metrics {
+            gap: 8.0,
+            padding: 6.0,
+            ..M
+        };
+        let rest = layout(&[ItemKind::Icon; 17], &metrics);
+        let mode = Magnifier {
+            range: 84.0,
+            max_scale: 160.0 / 48.0,
+            focused: true,
+        };
+        let mut previous = None::<f32>;
+        for x in 0..=rest.width as usize {
+            let frame = magnify(&rest, x as f32, 1.0, &mode);
+            assert!(
+                frame
+                    .rects
+                    .windows(2)
+                    .all(|p| p[0].x + p[0].width <= p[1].x + 0.02)
+            );
+            if let Some(point) = previous {
+                assert!((frame.wave_center - point).abs() < 2.2);
+            }
+            previous = Some(frame.wave_center);
+        }
     }
 
     #[test]

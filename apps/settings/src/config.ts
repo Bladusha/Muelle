@@ -311,6 +311,30 @@ export interface Config {
   glass?: GlassStyle;
 }
 
+export interface LensStyle {
+  enabled: boolean;
+  strength: number;
+  widthTenths: number;
+  fade: number;
+  glow: number;
+  glowWidthTenths: number;
+  spectral: number;
+  spectralWidthTenths: number;
+  dispersion: number;
+}
+
+export const DEFAULT_LENS: LensStyle = {
+  enabled: false,
+  strength: 35,
+  widthTenths: 100,
+  fade: 72,
+  glow: 22,
+  glowWidthTenths: 55,
+  spectral: 0,
+  spectralWidthTenths: 9,
+  dispersion: 60,
+};
+
 export interface GlassStyle {
   blurRadius: number;
   saturation: number;
@@ -323,6 +347,7 @@ export interface GlassStyle {
   borderOpacity: number;
   borderColor: string | null;
   borderSpecular: boolean;
+  lens?: LensStyle;
 }
 
 export const DEFAULT_GLASS: GlassStyle = {
@@ -337,6 +362,7 @@ export const DEFAULT_GLASS: GlassStyle = {
   borderOpacity: 100,
   borderColor: null,
   borderSpecular: true,
+  lens: DEFAULT_LENS,
 };
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
@@ -359,6 +385,11 @@ export const saveConfig = (patch: Partial<Config>, previewMascot = false) =>
   invoke<Config>("set_config", { patch, previewMascot });
 export const getAutostart = () => invoke<boolean>("get_autostart");
 /** Current Windows values for display only; never merge these into Config. */
+export type LensCaptureState = "disconnected" | "unsupported" | "ready" | "choosing" | "confirming" | "starting" | "active" | "stopping";
+export const lensCaptureState = () => invoke<LensCaptureState>("lens_capture_state");
+export const startLensPicker = (width: number, height: number) => invoke<void>("start_lens_picker", { width, height });
+export const stopLensCapture = () => invoke<void>("stop_lens_capture");
+
 export interface WindowsPreferences {
   animations: boolean;
   displays: {

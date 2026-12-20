@@ -87,7 +87,8 @@ pub struct Config {
     pub dock_content_by_display: std::collections::BTreeMap<String, DockDisplayContent>,
     /// Stretch the glass dock background along the icon magnification wave.
     pub dock_wave_background: bool,
-    /// Wave height as a percentage of icon magnification rise (0..=150).
+    /// Decorative clearance above the protected icon envelope (0..=150%).
+    /// The JSON key dockWaveStrength is kept for compatibility; 0 is not off.
     pub dock_wave_strength: u32,
     /// Wave horizontal smoothness/shoulder width percentage (50..=180).
     pub dock_wave_spread: u32,

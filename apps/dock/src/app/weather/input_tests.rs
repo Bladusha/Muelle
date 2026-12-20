@@ -56,6 +56,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
     let magnifier = Magnifier {
         range: 210.0,
         max_scale: 1.6,
+        focused: false,
     };
     let state = magnify(&layout, 0.0, 0.0, &magnifier);
     let weather = crate::weather::place(frame, &layout, metrics.icon, state.right, 0.0)
@@ -88,6 +89,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             density: app.config.dock_density,
             max_scale: 1.6,
             magnify_range: 30,
+            focused_magnification: false,
             indicators: false,
             widgets: vec![muelle_config::DockWidget::Weather],
             weather_compact: false,
@@ -96,6 +98,8 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
         },
         window_zone: zone,
         scene,
+        ornament_outline: None,
+        ornament_grip: None,
         reorder: None,
         weather_place: Some(weather),
         clock_place: None,
@@ -550,5 +554,215 @@ fn native_alt_tab_without_a_followed_window_resumes_weather_refresh() -> Result<
         "closing Alt+Tab must resume the existing weather deadline even without a followed app or redraw"
     );
     assert!(app.weather.pending.is_none() && app.weather.network.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Own offscreen Dock windows; no real mouse movement, pixels, screenshots, settings or network"]
+fn native_ornament_replays_first_slot_hold_and_empty_crown_at_user_scale() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    let active_foreground = unsafe { GetForegroundWindow() };
+    app.config.weather = false;
+    app.config.dock_wave_background = true;
+    app.config.dock_wave_strength = 0;
+    app.config.dock_wave_spread = 50;
+    app.config.auto_hide = false;
+    app.config.smart_hide = true;
+    let (gap, padding) = muelle_config::DockDensity::Spacious.spacing();
+    let metrics = Metrics {
+        gap,
+        padding,
+        ..Metrics::DEFAULT
+    };
+    for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+        let _ = mount(app, edge)?;
+        {
+            let stage = app.stage.as_mut().unwrap();
+            let dock = layout(&[ItemKind::Icon; 10], &metrics);
+            stage.frame = Frame::new(edge, (-32000.0, -32000.0), dock.height);
+            stage.window_frame = Frame::new(edge, (120.0, 120.0), dock.height);
+            stage.scene = Scene::build(
+                &app.gfx,
+                &SceneInput {
+                    layout: &dock,
+                    contents: &[SlotContent::default(); 10],
+                    theme: Theme::new(stage.key.look),
+                    scale: 1.0,
+                    frame: stage.window_frame,
+                    remove_label: None,
+                },
+            )?;
+            app.target.SetRoot(&stage.scene.root)?;
+            stage.layout = dock;
+            stage.key.widgets.clear();
+            stage.key.focused_magnification = true;
+            stage.weather_place = None;
+            stage.clock_place = None;
+            stage.ornament_outline = None;
+            stage.gap = gap;
+            stage.magnifier = Magnifier {
+                range: (48.0 + gap) * 1.5,
+                max_scale: 160.0 / 48.0,
+                focused: true,
+            };
+        }
+        let (frame, first_center, end) = {
+            let s = app.stage.as_ref().unwrap();
+            let first = s.layout.slots[0].rect;
+            (s.frame, first.x + first.width * 0.5, s.layout.elastic_width)
+        };
+        let report_point = |x: f32, y: f32| {
+            let (a, b) = frame.point(x, y);
+            POINT {
+                x: a.round() as i32,
+                y: b.round() as i32,
+            }
+        };
+        app.amount = Spring::at(0.0, 28.0);
+        app.slide = Spring::at(0.0, 28.0);
+        app.hovering = false;
+        app.move_pointer(report_point(2.0, 48.0))?;
+        assert_eq!(
+            app.amount.target, 0.0,
+            "empty cold rounded end started magnifying"
+        );
+        app.move_pointer(report_point(first_center, 48.0))?;
+        assert_eq!(app.amount.target, 1.0);
+        for _ in 0..120 {
+            app.amount.step(1.0 / 120.0);
+        }
+        app.render()?;
+        let (peak, actual_width, empty_crown, gap_now, shoulder_x, shoulder_y) = {
+            let s = app.stage.as_ref().unwrap();
+            let profile = s
+                .ornament_outline
+                .as_ref()
+                .expect("native Scene needs a wave");
+            let first = s.scene.rendered_icon(0).expect("native fitted first box");
+            let second = s.scene.rendered_icon(1).expect("native fitted second box");
+            let x = (first_center + metrics.icon * 2.7).min(end - 15.0);
+            let above = profile.top_at(x, s.layout.height) - 12.0;
+            (
+                profile.top_ext,
+                first.width,
+                profile.top_ext + first.y,
+                second.x - first.x - first.width,
+                x,
+                above,
+            )
+        };
+        eprintln!(
+            "{edge:?}, spacious {gap:.0}/{padding:.0}, first fitted={actual_width:.2}px, peak={peak:.2}px, empty crown={empty_crown:.2}px, first gap={gap_now:.2}px, sampled shoulder x={shoulder_x:.2} y={shoulder_y:.2}"
+        );
+        let at = report_point(shoulder_x, shoulder_y);
+        app.move_pointer(at)?;
+        assert_eq!(
+            app.amount.target, 0.0,
+            "transparent upper input apron held the wave"
+        );
+        let anchor = app.cursor;
+        for _ in 0..180 {
+            // Every event is inside an owned input path. Never let the
+            // fading geometry re-arm if the raw pointer never re-entered.
+            app.move_pointer(at)?;
+            app.amount.step(1.0 / 120.0);
+            assert_eq!(app.amount.target, 0.0);
+            assert_eq!(app.cursor, anchor);
+        }
+        app.render()?;
+        assert_eq!(app.amount.value, 0.0);
+        assert!(app.stage.as_ref().unwrap().ornament_outline.is_none());
+        app.move_pointer(report_point(first_center, 48.0))?;
+        assert_eq!(app.amount.target, 1.0, "stable plate did not re-arm");
+
+        // Replay the rightmost app in the user's second video. Its actual
+        // visible rectangle lies past the stable strip's old +4px halt.
+        app.on_mouse_leave()?;
+        app.amount = Spring::at(0.0, 28.0);
+        app.slide = Spring::at(0.0, 28.0);
+        let last_center = {
+            let s = app.stage.as_ref().unwrap();
+            let last = s.layout.slots.last().unwrap().rect;
+            last.x + last.width * 0.5
+        };
+        app.move_pointer(report_point(end + 8.0, 48.0))?;
+        assert_eq!(app.amount.target, 0.0, "cold exterior started a wave");
+        app.move_pointer(report_point(last_center, 45.0))?;
+        assert_eq!(app.amount.target, 1.0);
+        for _ in 0..120 {
+            app.amount.step(1.0 / 120.0);
+        }
+        app.render()?;
+        let (outer, rightmost) = {
+            let s = app.stage.as_ref().unwrap();
+            (
+                s.ornament_outline.as_ref().unwrap().right,
+                s.scene.rendered_icon(9).expect("native fitted last box"),
+            )
+        };
+        let x = rightmost.x + rightmost.width - 2.0;
+        let y = rightmost.y + rightmost.height - 2.0;
+        assert!(
+            x > end + 5.0,
+            "fixture did not reach the user's outside band: {x:.2}/{end:.2}"
+        );
+        let fixed_anchor = app.cursor;
+        app.move_pointer(report_point(x, y))?;
+        assert_eq!(
+            app.amount.target, 1.0,
+            "the old +4px threshold falsely released the visible last slot"
+        );
+        assert_eq!(app.cursor, fixed_anchor);
+        let frozen = app
+            .stage
+            .as_ref()
+            .unwrap()
+            .ornament_grip
+            .as_ref()
+            .unwrap()
+            .clone();
+        for change in [2.0, -2.0, 1.5, -1.0, 2.0, 0.0] {
+            // Even while a new frame is due, hold the captured boundary
+            // instead of letting slight pointer movements resize/re-arm it.
+            app.stage.as_mut().unwrap().ornament_outline = None;
+            app.move_pointer(report_point(x + change, y))?;
+            assert_eq!(app.amount.target, 1.0, "small right-edge reversal released");
+            assert_eq!(app.cursor, fixed_anchor);
+            assert_eq!(
+                app.stage.as_ref().unwrap().ornament_grip.as_ref(),
+                Some(&frozen)
+            );
+        }
+        let empty = rightmost.x + rightmost.width + 10.0;
+        assert!(
+            empty < outer,
+            "fixture must include visible empty glass outside last artwork"
+        );
+        let out = report_point(empty, y);
+        app.move_pointer(out)?;
+        assert_eq!(
+            app.amount.target, 0.0,
+            "a departure from the end icon into bare glass still held"
+        );
+        assert!(app.stage.as_ref().unwrap().ornament_grip.is_none());
+        for _ in 0..5 {
+            app.amount.step(1.0 / 120.0);
+        }
+        let closing = app.amount.value;
+        app.move_pointer(report_point(x, y))?;
+        assert_eq!(app.amount.target, 0.0, "the fading outside band re-armed");
+        app.move_pointer(report_point(last_center, 45.0))?;
+        assert_eq!(app.amount.target, 1.0);
+        assert_eq!(
+            app.amount.value, closing,
+            "returning to the plate snapped the easing phase"
+        );
+        eprintln!(
+            "{edge:?}, visible last icon x={x:.2}, resting end={end:.2}, drawn end={outer:.2}; stable hold through ±2px."
+        );
+    }
+    assert_eq!(unsafe { GetForegroundWindow() }, active_foreground);
     Ok(())
 }

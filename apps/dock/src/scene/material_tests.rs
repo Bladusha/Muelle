@@ -214,9 +214,7 @@ fn solid_fallback_is_opaque_while_translucent_preserves_explicit_themes_without_
 #[ignore = "Native composition regression; no windows, wallpaper or system preference changes"]
 fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them() -> Result<()> {
     use windows::{
-        UI::Composition::{
-            CompositionBackdropBrush, CompositionColorBrush, CompositionLinearGradientBrush,
-        },
+        UI::Composition::{CompositionBackdropBrush, CompositionColorBrush},
         Win32::System::WinRT::{
             CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
             DispatcherQueueOptions,
@@ -273,24 +271,7 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                         .Color()?;
                     assert_eq!(tint, theme.tint);
                     assert_eq!(tint.A == 255, !translucent);
-                    let lens = material == Material::LiquidGlass && translucent;
-                    assert_eq!(fills.len(), 1 + usize::from(backdrop) + usize::from(lens));
-                    if lens {
-                        let coating_index = 1 + usize::from(backdrop);
-                        let coating =
-                            fills[coating_index].cast::<CompositionLinearGradientBrush>()?;
-                        assert_eq!(coating.ColorStops()?.Size()? as usize, LENS_COATING.len());
-                        assert_eq!(coating.EndPoint()?, v2(0.0, 1.0));
-                        for (edge, start, end) in [
-                            (DockEdge::Left, v2(1.0, 0.0), v2(0.0, 0.0)),
-                            (DockEdge::Right, v2(0.0, 0.0), v2(1.0, 0.0)),
-                        ] {
-                            let fills = theme.fills_on(&gfx, edge)?;
-                            let coating =
-                                fills[coating_index].cast::<CompositionLinearGradientBrush>()?;
-                            assert_eq!((coating.StartPoint()?, coating.EndPoint()?), (start, end));
-                        }
-                    }
+                    assert_eq!(fills.len(), 1 + usize::from(backdrop));
                     // Build the real clipped surface as well as its brushes. This
                     // catches unsupported compositor calls without touching the desktop.
                     let panel = theme.panel(&gfx, v2(320.0, 160.0), 20.0, 1.0)?;
@@ -317,10 +298,7 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     assert_eq!(tints[0].Color()?, theme.panel_tint);
                     assert_eq!(
                         brushes.len(),
-                        usize::from(backdrop)
-                            + 1
-                            + 2 * usize::from(lens)
-                            + usize::from(theme.noise_opacity() > 0.01)
+                        usize::from(backdrop) + 1 + usize::from(theme.noise_opacity() > 0.01)
                     );
                 }
             }
@@ -343,7 +321,9 @@ fn liquid_glass_has_a_quieter_centre_and_readable_panels_in_both_palettes() {
             ..look
         });
         assert!(liquid.tint.A < frosted.tint.A);
-        assert!(liquid.rim[0] > frosted.rim[0]);
+        // A glass edge stands out from its own centre rather than maximising
+        // brightness over unrelated materials, which would paint a white rim.
+        assert!(liquid.rim[0] > liquid.tint.A.saturating_mul(4));
         assert!(liquid.panel_tint.A < frosted.panel_tint.A);
         assert!(liquid.lens && Theme::for_bar(look).lens);
         assert!(!frosted.lens);

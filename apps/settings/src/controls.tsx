@@ -92,16 +92,17 @@ interface SliderProps {
   max: number;
   label: string;
   unit?: string;
+  formatValue?: (value: number) => string;
   disabled?: boolean;
   onChange: (value: number) => void;
 }
 
 const SLIDER_TICKS = Array.from({ length: 11 }, (_, index) => index);
 
-export function Slider({ value, min, max, label, unit = "px", disabled, onChange }: SliderProps) {
+export function Slider({ value, min, max, label, unit = "px", formatValue, disabled, onChange }: SliderProps) {
   const span = max - min;
   const ratio = span > 0 ? Math.min(1, Math.max(0, (value - min) / span)) : 0;
-  const formatted = unit ? `${value} ${unit}` : String(value);
+  const formatted = formatValue?.(value) ?? (unit ? `${value} ${unit}` : String(value));
   const edge = ratio <= 0 ? "min" : ratio >= 1 ? "max" : undefined;
   return (
     <div className="slider">
