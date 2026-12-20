@@ -4,7 +4,9 @@
 #[cfg(test)]
 #[path = "scene/material_tests.rs"]
 mod material_tests;
+#[path = "scene/optics.rs"]
 mod optics;
+#[path = "scene/wave.rs"]
 mod wave;
 pub use wave::WaveConfig;
 pub(crate) use wave::WaveProfile;
@@ -233,10 +235,15 @@ impl Theme {
             (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 136), rgba(30, 36, 46, 255)),
         };
         let base = Self::new(look);
-        Self {
-            tint: base.optical.map_or(tint, |p| p.bar),
-            ..base
+        let style = crate::appearance::glass();
+        let mut tint = base.optical.map_or(tint, |p| p.bar);
+        if style.tint_color.is_some() {
+            tint = rgba(base.tint.R, base.tint.G, base.tint.B, tint.A);
         }
+        if style.tint_opacity.is_some() {
+            tint.A = base.tint.A;
+        }
+        Self { tint, ..base }
     }
 
     /// The bar in exactly the colour of the window under it: opaque and
@@ -276,7 +283,7 @@ impl Theme {
     }
 
     pub(crate) fn popup_border(&self) -> Color {
-        if !self.border_enabled {
+        if !self.border_enabled || self.rim == [0; 4] {
             return rgba(0, 0, 0, 0);
         }
         let [r, g, b] = self.border_color;
@@ -288,7 +295,7 @@ impl Theme {
                 ((34 * u32::from(self.rim[1].max(1))) / 40).min(255) as u8,
             )
         } else {
-            rgba(r, g, b, self.rim[1].max(36))
+            rgba(r, g, b, self.rim[1])
         }
     }
 
@@ -310,12 +317,7 @@ impl Theme {
 
     pub(crate) fn effective_stroke(&self, scale: f32) -> f32 {
         if self.border_enabled {
-            let dips = if self.lens && self.border_specular {
-                optics::Lens::rim_dips(self.border_width)
-            } else {
-                self.border_width
-            };
-            (scale * dips).max(0.5)
+            (scale * self.border_width).max(0.5)
         } else {
             0.0
         }
@@ -414,7 +416,7 @@ impl GlassSurface {
         let mut fills = theme.fills(gfx)?;
         if theme.sheen > 0 {
             let sheen = c.CreateLinearGradientBrush()?;
-            let (start, end) = reflection_axis(DockEdge::Bottom);
+            let (start, end) = reflection_axis(edge);
             sheen.SetStartPoint(start)?;
             sheen.SetEndPoint(end)?;
             let stops = sheen.ColorStops()?;
@@ -467,7 +469,6 @@ impl GlassSurface {
             && stroke > 0.0
         {
             let (start, end) = reflection_axis(edge);
-            let scale = stroke / optics::Lens::rim_dips(theme.border_width);
             let mut edge_shape = |colors: [Color; 4], width: f32| -> Result<_> {
                 let brush = c.CreateLinearGradientBrush()?;
                 brush.SetStartPoint(start)?;
@@ -2056,36 +2057,48 @@ impl Scene {
             return None;
         }
         let padding = (self.scale * 0.9).max(0.75);
-        let lobes = match self.end_lobes.get() {
-            Some((old_mag, old_wave, lobes)) if old_mag == *mag && old_wave == config => lobes,
-            _ => {
-                let lobes = wave::calibrate_ends(
-                    layout,
-                    mag,
-                    self.height,
-                    self.radius,
-                    self.rest_top,
-                    self.rest_icon,
-                    padding,
-                    config,
-                );
-                self.end_lobes.set(Some((*mag, config, lobes)));
-                lobes
-            }
+        let follows_icons = arrange_end && mag.focused;
+        let profile = if follows_icons {
+            wave::supported_profile(
+                state,
+                layout,
+                self.radius,
+                self.rest_icon,
+                self.rest_top,
+                config,
+            )?
+        } else {
+            let lobes = match self.end_lobes.get() {
+                Some((old_mag, old_wave, lobes)) if old_mag == *mag && old_wave == config => lobes,
+                _ => {
+                    let lobes = wave::calibrate_ends(
+                        layout,
+                        mag,
+                        self.height,
+                        self.radius,
+                        self.rest_top,
+                        self.rest_icon,
+                        padding,
+                        config,
+                    );
+                    self.end_lobes.set(Some((*mag, config, lobes)));
+                    lobes
+                }
+            };
+            let blend = lobes
+                .into_iter()
+                .flatten()
+                .find_map(|end| end.blend(cursor));
+            wave::compute_profile_derived(
+                state,
+                self.height,
+                self.radius,
+                self.rest_top,
+                self.rest_icon,
+                config,
+                blend,
+            )?
         };
-        let blend = lobes
-            .into_iter()
-            .flatten()
-            .find_map(|end| end.blend(cursor));
-        let profile = wave::compute_profile_derived(
-            state,
-            self.height,
-            self.radius,
-            self.rest_top,
-            self.rest_icon,
-            config,
-            blend,
-        )?;
         for (index, (rect, slot)) in state.rects.iter_mut().zip(&layout.slots).enumerate() {
             if slot.kind != ItemKind::Icon || Some(index) == floating_drag {
                 continue;
@@ -2099,7 +2112,7 @@ impl Scene {
             shown.y += lift;
             *rect = shown;
         }
-        if arrange_end {
+        if arrange_end && !follows_icons {
             wave::compact_end_icons(
                 &profile,
                 layout,
@@ -2197,17 +2210,23 @@ impl Scene {
                     row.push([0.0; 4]);
                     continue;
                 }
-                let v = profile.limits_at(u, self.height).0;
+                // Store both boundaries in physical screen order. A left-edge
+                // dock reverses the across axis, and thus also their slopes.
+                let bounds = |u| {
+                    let (lo, hi) = profile.limits_at(u, self.height);
+                    let across = |v| {
+                        let (x, y) = self.frame.point(u, v);
+                        if vertical { x } else { y }
+                    };
+                    let (a, b) = (across(lo), across(hi));
+                    (a.min(b), a.max(b))
+                };
+                let (lo, hi) = bounds(u);
                 let a = (u - 0.3).max(profile.left);
                 let b = (u + 0.3).min(profile.right);
-                let slope = (profile.limits_at(b, self.height).0
-                    - profile.limits_at(a, self.height).0)
-                    / (b - a);
-                let (x, y) = self.frame.point(u, v);
-                let (nx, ny) = self.frame.point(u + slope, v - 1.0);
-                let (nx, ny) = (nx - x, ny - y);
-                let len = nx.hypot(ny).max(0.001);
-                row.push([if vertical { x } else { y }, nx / len, ny / len, 1.0]);
+                let (lo_a, hi_a) = bounds(a);
+                let (lo_b, hi_b) = bounds(b);
+                row.push([lo, hi, (lo_b - lo_a) / (b - a), (hi_b - hi_a) / (b - a)]);
             }
         }
         Some((params, row_changed))

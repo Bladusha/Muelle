@@ -18,6 +18,8 @@ import {
   startLensPicker,
   stopLensCapture,
   DEFAULT_GLASS,
+  DEFAULT_WIN_MENU,
+  previewStart,
   DEFAULT_LENS,
   type IconStyle,
   type StartIconStyle,
@@ -115,7 +117,7 @@ export function App() {
   const [lensDisplay, setLensDisplay] = useState("");
   const [lensCommandBusy, setLensCommandBusy] = useState(false);
   const [lensCommandError, setLensCommandError] = useState(false);
-  const lensPanelVisible = section === "appearance" && config?.appearance === "liquidGlass" && config.glass?.lens?.enabled === true;
+  const lensPanelVisible = section === "glass" && config?.appearance === "liquidGlass" && config.glass?.lens?.enabled === true;
   useEffect(() => {
     if (!lensPanelVisible) return;
     let done = false;
@@ -135,6 +137,7 @@ export function App() {
   const [version, setVersion] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "checking" });
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
   const [projectError, setProjectError] = useState(false);
   const [diagnosticsState, setDiagnosticsState] = useState<"" | "copied" | "error">("");
   const [importOpen, setImportOpen] = useState(false);
@@ -226,7 +229,7 @@ export function App() {
     // The search window's "settings" result opens this app at its page, and
     // the island's menu at the Island page.
     const openSection = (wanted: string | null) => {
-      if (alive && (wanted === "search" || wanted === "island")) setSection(wanted);
+      if (alive && (wanted === "search" || wanted === "island" || wanted === "start" || wanted === "glass")) setSection(wanted);
     };
     initialSection().then(openSection).catch(() => { });
     const shown = listen<string>("show-section", ({ payload }) => openSection(payload));
@@ -393,7 +396,7 @@ export function App() {
         } : defaults),
       )
       .catch((error) => setFailed(String(error)));
-  }, [confirmingReset, update]);
+  }, [confirmingReset, update, config]);
 
   const [iconPreview, setIconPreview] = useState<string | null>(null);
   const [iconProblem, setIconProblem] = useState<IconProblem | null>(null);
@@ -414,7 +417,11 @@ export function App() {
     getCurrentWindow().setTheme(windowTheme(appearance)).catch(logError("window theme"));
   }, [appearance]);
 
-  if (!config) return <div className="window" />;
+  if (!config) return (
+    <div className="loading-screen" data-tauri-drag-region>
+      {failed ? <><p role="alert">{failed}</p><button className="push" onClick={() => location.reload()}>↻ Muelle</button></> : "Muelle"}
+    </div>
+  );
   const language = resolveLanguage(config.language, config.language === "auto" ? navigator.language : "");
   const t = textsFor(language);
   const durationFormat = new Intl.NumberFormat(config.language === "auto" ? navigator.language : config.language);
@@ -443,11 +450,17 @@ export function App() {
   };
   const menuIcon = config.menuBarIcon ?? "windows";
   const iconShown = config.menuBarCircle ?? true;
-  const isRu = config.language === "ru" || (config.language === "auto" && navigator.language.toLowerCase().startsWith("ru"));
+  const isRu = language === "ru";
+  const winMenu = { ...DEFAULT_WIN_MENU, ...config.winMenu };
+  const updateMenu = (patch: Partial<typeof winMenu>) => update({ winMenu: { ...winMenu, ...patch } });
+  const previewMenu = async () => {
+    setPreviewError(false);
+    if (await flushSettings()) setPreviewError(!await previewStart().catch(() => false));
+  };
   const toggleDisplayDisabled = (list: string[] | undefined, id: string, enabled: boolean): string[] => {
     const current = list ?? [];
-    if (enabled) return current.filter((item) => item !== id);
-    return current.includes(id) ? current : [...current, id];
+    const others = current.filter(item => item.toLowerCase() !== id.toLowerCase());
+    return enabled ? others : [...others, id];
   };
   const displayMapGet = <T,>(map: Record<string, T> | undefined, id: string): T | undefined => {
     if (!map) return undefined;
@@ -502,6 +515,7 @@ export function App() {
     setLensCommandBusy(true);
     setLensCommandError(false);
     try {
+      if (!stop && !await flushSettings()) return;
       if (stop) await stopLensCapture();
       else if (expectedLensDisplay) await startLensPicker(expectedLensDisplay.width,expectedLensDisplay.height);
       setLensState(await lensCaptureState());
@@ -530,8 +544,12 @@ export function App() {
   const appWindow = getCurrentWindow();
   const waiting = pendingUpdate(updateState);
   // An update the user asked for keeps its banner even after "Later".
+  const upstreamNotice = isRu
+    ? "Обновления приходят из оригинального Muelle. Установка заменит сборку Bladusha и её доработки."
+    : "Updates come from the original Muelle project. Installing one will replace the Bladusha build and its custom features.";
   const showBanner =
-    waiting !== null && (!bannerDismissed || updateState.kind !== "available");
+    waiting !== null && (updateState.kind !== "available" ||
+      (section === "system" && config.checkUpdates && !bannerDismissed));
 
   return (
     <div className="window" lang={language} dir={language === "ar" ? "rtl" : "ltr"}>
@@ -590,7 +608,7 @@ export function App() {
               onSelect={() => setSection(id)}
               badge={id === "system" && waiting ? t.updateBadge : undefined}
             >
-              {sectionTitle(t, id)}
+              {sectionTitle(t, id, isRu)}
             </NavItem>
           ))}
         </nav>
@@ -607,11 +625,11 @@ export function App() {
 
       <main className="content">
         <header className="content-title" data-tauri-drag-region>
-          {sectionTitle(t, section)}
+          {sectionTitle(t, section, isRu)}
         </header>
         {showBanner && waiting ? (
           <UpdateBanner
-            t={t}
+            t={{ ...t, updateBannerBody: upstreamNotice }}
             info={waiting}
             progress={updateState.kind === "installing" ? updateState.progress : null}
             installing={updateState.kind === "installing"}
@@ -662,6 +680,23 @@ export function App() {
                   </Row>
                 ) : null}
               </Card>
+              <Card>
+                <Row label={sectionTitle(t, "glass", isRu)} hint={isRu ? "Размытие, оттенок, блики и толщина обводки" : "Blur, tint, highlights and border width"}>
+                  <button className="push" type="button" onClick={() => setSection("glass")}>{isRu ? "Настроить" : "Customize"} →</button>
+                </Row>
+              </Card>
+              <WallpaperGallery texts={t} onApplied={(image) => {
+                wallpaperRevision.current += 1;
+                setWallpaper(image);
+              }} />
+            </>
+          ) : section === "glass" ? (
+            <>
+              <Card>
+                <Row label={isRu ? "Материал дока" : "Dock material"}>
+                  <Select<Appearance> label={t.theme} value={config.appearance ?? "auto"} options={themeChoices} onChange={appearance => update({ appearance })} />
+                </Row>
+              </Card>
               {(() => {
                 const lens: LensStyle = { ...DEFAULT_LENS, ...(config.glass?.lens ?? {}) };
                 const glass: GlassStyle = { ...DEFAULT_GLASS, ...(config.glass ?? {}), lens };
@@ -673,14 +708,14 @@ export function App() {
                 }) + " px";
                 return (
                   <>
-                    <Card title={isRu ? "Стекло (едино для всех меню)" : "Glass Material (Unified Across All Menus)"}>
+                    <Card title={isRu ? "Фон и оттенок" : "Backdrop and tint"}>
                       <p className="card-note">
                         {isRu
                           ? "Применяется сразу ко всем стеклянным элементам: док-бар, верхняя панель, поиск, меню и всплывающие окна."
                           : "Applies uniformly to Dock, Menu Bar, Search/Start, Context Menus, and Popups."}
                       </p>
                       <Row
-                        label={isRu ? "Сила размытия (Gaussian Blur)" : "Gaussian blur radius"}
+                        label={isRu ? "Радиус размытия" : "Gaussian blur radius"}
                         hint={isRu ? "Глубина размытия фона под стеклом на GPU" : "GPU-accelerated backdrop blur radius"}
                       >
                         <Slider
@@ -706,7 +741,7 @@ export function App() {
                         />
                       </Row>
                       <Row
-                        label={isRu ? "Своя прозрачность подложки" : "Custom tint opacity"}
+                        label={isRu ? "Задать непрозрачность" : "Custom tint opacity"}
                         hint={isRu ? "Переопределить плотность стекла для всех меню" : "Override glass tint opacity across all menus"}
                       >
                         <Toggle
@@ -715,7 +750,7 @@ export function App() {
                           onChange={(on) => updateGlass({ tintOpacity: on ? 32 : null })}
                         />
                       </Row>
-                      <SubRow label={isRu ? "Плотность подложки" : "Tint opacity"} open={glass.tintOpacity != null}>
+                      <SubRow label={isRu ? "Непрозрачность" : "Tint opacity"} open={glass.tintOpacity != null}>
                         <Slider
                           label="Tint opacity"
                           value={glass.tintOpacity ?? 32}
@@ -792,14 +827,14 @@ export function App() {
                             onChange={(enabled) => updateLens({ enabled })}
                           />
                         </Row>
-                        <SubRow label={isRu ? "Свечение кромки" : "Edge glow"} open={lens.enabled}>
+                        <SubRow label={isRu ? "Свечение кромки" : "Edge glow"} open={lens.enabled && glass.borderEnabled && glass.borderOpacity > 0}>
                           <Slider
                             label={isRu ? "Свечение кромки" : "Edge glow"}
                             value={lens.glow} min={0} max={100} unit="%"
                             onChange={(glow) => updateLens({ glow })}
                           />
                         </SubRow>
-                        <SubRow label={isRu ? "Ширина свечения" : "Glow width"} open={lens.enabled && lens.glow > 0}>
+                        <SubRow label={isRu ? "Ширина свечения" : "Glow width"} open={lens.enabled && glass.borderEnabled && glass.borderOpacity > 0 && lens.glow > 0}>
                           <Slider
                             label={isRu ? "Ширина свечения" : "Glow width"}
                             value={lens.glowWidthTenths} min={20} max={100} formatValue={formatLensWidth}
@@ -808,7 +843,7 @@ export function App() {
                         </SubRow>
                         <SubRow
                           label={isRu ? "Спектральный блик" : "Spectral glint"}
-                          open={lens.enabled}
+                          open={lens.enabled && glass.borderEnabled && glass.borderOpacity > 0}
                           hint={isRu ? "Цветной свет по кромке, без разделения цветов фона." : "Colored edge lighting, not separation of backdrop colors."}
                         >
                           <Slider
@@ -817,7 +852,7 @@ export function App() {
                             onChange={(spectral) => updateLens({ spectral })}
                           />
                         </SubRow>
-                        <SubRow label={isRu ? "Ширина цветного блика" : "Spectral glint width"} open={lens.enabled && lens.spectral > 0}>
+                        <SubRow label={isRu ? "Ширина цветного блика" : "Spectral glint width"} open={lens.enabled && glass.borderEnabled && glass.borderOpacity > 0 && lens.spectral > 0}>
                           <Slider
                             label={isRu ? "Ширина цветного блика" : "Spectral glint width"}
                             value={lens.spectralWidthTenths} min={5} max={25} formatValue={formatLensWidth}
@@ -828,10 +863,11 @@ export function App() {
                         {lens.enabled ? (
                           <>
                             <Row
-                              label={isRu ? "Настоящее преломление фона" : "Live backdrop refraction"}
+                              stacked
+                              label={isRu ? "Преломление фона в доке" : "Live backdrop refraction"}
                               hint={isRu ? "Сначала укажи экран, на котором расположен док. В окне Windows выбери этот экран целиком, не приложение." : "Choose the current Dock display here, then choose that entire display in the Windows picker."}
                             >
-                              <select aria-label={isRu ? "Экран для линзы" : "Lens display"} value={lensDisplay}
+                              <select className="select-control" aria-label={isRu ? "Экран для линзы" : "Lens display"} value={lensDisplay}
                                 disabled={lensCommandBusy || canStopLens}
                                 onChange={event => setLensDisplay(event.target.value)}>
                                 <option value="">{isRu ? "Выбрать экран" : "Select display"}</option>
@@ -841,7 +877,7 @@ export function App() {
                                   </option>
                                 ))}
                               </select>
-                              <button type="button" className="push"
+                              <button type="button" className="push lens-picker"
                                 disabled={lensCommandBusy || (!canStopLens && (lensState !== "ready" || !expectedLensDisplay))}
                                 onClick={() => void runLensCommand(canStopLens)}>
                                 {canStopLens
@@ -869,20 +905,20 @@ export function App() {
                               stopping: "Stopping capture…",
                             })[lensState]}</p>
                             {lensCommandError ? <p className="card-note" role="alert">{isRu ? "Не удалось выполнить команду. Проверь, что док запущен." : "The command failed. Check that the Dock is running."}</p> : null}
-                            <SubRow label={isRu ? "Сила преломления" : "Refraction strength"} open={lensState === "active" || lensState === "ready"}>
+                            <SubRow label={isRu ? "Сила преломления" : "Refraction strength"} open={lensState === "active" || lensState === "ready" || lensState === "starting"}>
                               <Slider label={isRu ? "Сила преломления" : "Refraction strength"} value={lens.strength} min={0} max={100} unit="%" onChange={strength => updateLens({ strength })} />
                             </SubRow>
-                            <SubRow label={isRu ? "Ширина преломления" : "Refraction width"} open={lensState === "active" || lensState === "ready"}>
+                            <SubRow label={isRu ? "Ширина преломления" : "Refraction width"} open={lensState === "active" || lensState === "ready" || lensState === "starting"}>
                               <Slider label={isRu ? "Ширина преломления" : "Refraction width"} value={lens.widthTenths} min={80} max={240} formatValue={formatLensWidth} onChange={widthTenths => updateLens({ widthTenths })} />
                             </SubRow>
-                            <SubRow label={isRu ? "Дисперсия фона" : "Backdrop dispersion"} open={lensState === "active" || lensState === "ready"}>
+                            <SubRow label={isRu ? "Дисперсия фона" : "Backdrop dispersion"} open={lensState === "active" || lensState === "ready" || lensState === "starting"}>
                               <Slider label={isRu ? "Дисперсия фона" : "Backdrop dispersion"} value={lens.dispersion} min={0} max={100} unit="%" onChange={dispersion => updateLens({ dispersion })} />
                             </SubRow>
                           </>
                         ) : null}
                       </Card>
                     ) : null}
-                    <Card title={isRu ? "Обводка и кант (едино для всех меню)" : "Border & Rim (Unified Across All Menus)"}>
+                    <Card title={isRu ? "Обводка" : "Border"}>
                       <Row
                         label={isRu ? "Показывать обводку стекла" : "Show glass border"}
                         hint={isRu ? "Контурная обводка вокруг дока, контекстных меню, поиска и островов" : "Outline rim around dock, menus, search, and islands"}
@@ -895,7 +931,6 @@ export function App() {
                       </Row>
                       <SubRow
                         label={isRu ? "Толщина обводки" : "Border thickness"}
-                        hint={`${(glass.borderWidth / 10).toFixed(1)} px`}
                         open={glass.borderEnabled}
                       >
                         <Slider
@@ -903,7 +938,7 @@ export function App() {
                           value={glass.borderWidth}
                           min={5}
                           max={30}
-                          unit=""
+                          formatValue={formatLensWidth}
                           onChange={(borderWidth) => updateGlass({ borderWidth })}
                         />
                       </SubRow>
@@ -964,19 +999,16 @@ export function App() {
                   </>
                 );
               })()}
-              <WallpaperGallery texts={t} onApplied={(image) => {
-                wallpaperRevision.current += 1;
-                setWallpaper(image);
-              }} />
             </>
-          ) : section === "dock" ? (
+          ) : section === "start" ? (
             <>
-              <Card title={isRu ? "Клавиша Win и меню «Пуск»" : "Win Key & Start Menu"}>
+              <Card>
                 <Row
-                  label={isRu ? "Действие по клавише Win" : "Win key & Start button action"}
+                  stacked
+                  label={isRu ? "Что открывать по Win и кнопке «Пуск»" : "Win key & Start button action"}
                   hint={
                     isRu
-                      ? "Одиночное нажатие Win и клик по иконке Windows в доке. Комбинации Win+D, Win+E, Win+Shift+S, Win+V работают как обычно."
+                      ? "Сочетания Win+D, Win+E, Win+Shift+S и Win+V работают как обычно."
                       : "Solo Win tap and Dock Start button. Shortcuts like Win+D, Win+E, Win+Shift+S, Win+V keep working natively."
                   }
                 >
@@ -985,6 +1017,7 @@ export function App() {
                     value={config.winKeyMode ?? "customStart"}
                     options={[
                       { value: "customStart", label: isRu ? "Меню Muelle" : "Muelle Menu" },
+                      { value: "launchpad", label: "Launchpad" },
                       { value: "search", label: isRu ? "Поиск" : "Search" },
                       { value: "windows", label: "Windows" },
                     ]}
@@ -992,7 +1025,8 @@ export function App() {
                   />
                 </Row>
                 <SubRow
-                  label={isRu ? "Монитор для Win-меню" : "Win menu monitor"}
+                  stacked
+                  label={isRu ? "Экран для меню" : "Win menu monitor"}
                   hint={isRu ? "На каком экране открывать стеклянное Win-меню" : "Which display opens the custom Win menu"}
                   open={(config.winKeyMode ?? "customStart") !== "windows"}
                 >
@@ -1007,46 +1041,71 @@ export function App() {
                     onChange={(winMenuMonitor) => update({ winMenuMonitor })}
                   />
                 </SubRow>
+                {config.winKeyMode === "windows" && (displays.length > 1 || config.startOnPointerDisplay) && (
+                  <Row label={t.startOnPointerDisplay} hint={t.startOnPointerDisplayHint}>
+                    <Toggle label={t.startOnPointerDisplay} checked={config.startOnPointerDisplay ?? false}
+                      onChange={(startOnPointerDisplay) => update({ startOnPointerDisplay })} />
+                  </Row>
+                )}
               </Card>
-              <Card title={isRu ? "Настройка нескольких мониторов" : "Multi-Monitor Setup"}>
-                <Row
-                  label={isRu ? "Док на нескольких мониторах" : "Dock on multiple displays"}
-                  hint={isRu ? "Позволяет включать и настраивать док на каждом мониторе отдельно" : "Enable and configure the dock independently per display"}
-                >
-                  <Toggle
-                    label="Dock on multiple displays"
-                    checked={config.dockAllDisplays ?? false}
-                    onChange={(dockAllDisplays) => update({ dockAllDisplays })}
-                  />
+              {(config.winKeyMode ?? "customStart") === "customStart" && (
+                <Card title={isRu ? "Размер и оформление" : "Layout and appearance"}>
+                  <Row label={isRu ? "Сетка приложений" : "App grid"}
+                    hint={isRu ? "Щёлкните правой кнопкой по приложению в меню, чтобы закрепить его. Колесо мыши листает страницы." : "Right-click an app to pin it. Scroll to turn pages."}>
+                    <button className="push" type="button" onClick={() => void previewMenu()}>
+                      {isRu ? "Открыть меню" : "Open menu"}
+                    </button>
+                  </Row>
+                  {previewError && <p className="card-note" role="alert">{isRu ? "Меню ещё не запущено. Повторите через секунду." : "Menu is starting. Try again in a moment."}</p>}
+                  <Row label={isRu ? "Столбцы" : "Columns"}>
+                    <Slider label="Start columns" min={4} max={8} unit="" value={winMenu.columns} onChange={columns => updateMenu({ columns })} />
+                  </Row>
+                  <Row label={isRu ? "Строки" : "Rows"}>
+                    <Slider label="Start rows" min={3} max={6} unit="" value={winMenu.rows} onChange={rows => updateMenu({ rows })} />
+                  </Row>
+                  <Row label={isRu ? "Скругление углов" : "Corner radius"}>
+                    <Slider label="Start corners" min={0} max={48} value={winMenu.corners} onChange={corners => updateMenu({ corners })} />
+                  </Row>
+                  <Row label={isRu ? "Непрозрачность фона" : "Tint opacity"}>
+                    <Slider label="Start opacity" min={0} max={100} unit="%" value={winMenu.opacity} onChange={opacity => updateMenu({ opacity })} />
+                  </Row>
+                  <Row label={isRu ? "Размытие, цвет и обводка" : "Blur, tint and rim"}>
+                    <button className="push" type="button" onClick={() => setSection("glass")}>{sectionTitle(t, "glass", isRu)} →</button>
+                  </Row>
+                </Card>
+              )}
+            </>
+          ) : section === "dock" ? (
+            <>
+              <Card title={t.groupAppearance}>
+                <VisualChoices<DockPosition>
+                  label={t.dockPosition}
+                  value={config.dockPosition}
+                  options={[
+                    { value: "left", label: t.dockPositionLeft, preview: <DockPreview position="left" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                    { value: "bottom", label: t.dockPositionBottom, preview: <DockPreview position="bottom" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                    { value: "right", label: t.dockPositionRight, preview: <DockPreview position="right" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                  ]}
+                  onChange={(dockPosition) => update({ dockPosition })}
+                />
+                <Row label={t.dockMonitor}>
+                  <Select label={t.dockMonitor} value={config.dockAllDisplays ? allDisplaysValue : selectedDisplay?.id ?? config.dockMonitor ?? ""}
+                    options={monitorChoices} onChange={(dockMonitor) => update(dockMonitor === allDisplaysValue
+                      ? { dockAllDisplays: true }
+                      : { dockAllDisplays: false, dockMonitor: dockMonitor || null })} />
                 </Row>
-                <Row
-                  label={isRu ? "Верхняя панель на нескольких мониторах" : "Menu bar on multiple displays"}
-                  hint={isRu ? "Позволяет включать или отключать верхнюю панель на доп. мониторах" : "Enable or disable the top menu bar per secondary display"}
-                >
-                  <Toggle
-                    label="Menu bar on multiple displays"
-                    checked={config.menuBarAllDisplays ?? true}
-                    onChange={(menuBarAllDisplays) => update({ menuBarAllDisplays })}
-                  />
-                </Row>
-                <Row
-                  label={isRu ? "Затемнять неактивную верхнюю панель" : "Dim inactive menu bar"}
-                  hint={isRu ? "Приглушать панель на мониторе, где сейчас нет фокуса" : "Dim the menu bar on displays without focus"}
-                >
-                  <Toggle
-                    label="Dim inactive menu bar"
-                    checked={config.menuBarDimInactive ?? false}
-                    onChange={(menuBarDimInactive) => update({ menuBarDimInactive })}
-                  />
-                </Row>
-                <Row
-                  label={isRu ? "Подключённые мониторы" : "Connected displays"}
-                  hint={
-                    displays.length > 1
-                      ? (isRu ? "Индивидуальные настройки дока, позиции и верхней панели для каждого экрана" : "Per-display dock, position, and menu bar controls")
-                      : (isRu ? "Подключите второй монитор для раздельной настройки экранов" : "Connect a second monitor to configure displays individually")
-                  }
+                {(displays.length !== 1 || config.dockApps === "display") && (
+                  <Row label={t.dockApps} hint={t.dockAppsHint}>
+                    <Select<DockApps> label={t.dockApps} value={config.dockApps ?? "all"}
+                      options={[{ value: "all", label: t.dockAppsAll }, { value: "display", label: t.dockAppsDisplay }]}
+                      onChange={(dockApps) => update({ dockApps })} />
+                  </Row>
+                )}
+                <SubRow
+                  label={t.dockPositionByDisplay}
+                  hint={t.dockPositionByDisplayHint}
                   stacked
+                  open={Boolean(config.dockAllDisplays && displays.length > 1)}
                 >
                   <div className="display-positions">
                     {displays.map((display, index) => {
@@ -1054,10 +1113,10 @@ export function App() {
                       const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
                       const dockEnabledOnThis = display.primary
                         ? true
-                        : Boolean(config.dockAllDisplays) && !(config.dockDisabledDisplays ?? []).includes(display.id);
+                        : Boolean(config.dockAllDisplays) && !(config.dockDisabledDisplays ?? []).some(id => id.toLowerCase() === display.id.toLowerCase());
                       const barEnabledOnThis = display.primary
                         ? Boolean(config.menuBar)
-                        : Boolean(config.menuBar && (config.menuBarAllDisplays ?? true)) && !(config.menuBarDisabledDisplays ?? []).includes(display.id);
+                        : Boolean(config.menuBar && (config.menuBarAllDisplays ?? true)) && !(config.menuBarDisabledDisplays ?? []).some(id => id.toLowerCase() === display.id.toLowerCase());
                       const customIcon = displayMapGet(config.dockIconSizeByDisplay, display.id);
                       const customMag = displayMapGet(config.dockMagnifiedSizeByDisplay, display.id);
                       const hasCustomSize = customIcon !== undefined || customMag !== undefined;
@@ -1081,7 +1140,6 @@ export function App() {
                                 { value: "right", label: t.dockPositionRight },
                               ]}
                               onChange={(choice) => update({
-                                dockAllDisplays: displays.length > 1 ? true : config.dockAllDisplays,
                                 dockPositionByDisplay: withDisplayPosition(
                                   config.dockPositionByDisplay,
                                   display.id,
@@ -1098,7 +1156,6 @@ export function App() {
                                   label={`Dock on ${title}`}
                                   checked={dockEnabledOnThis}
                                   onChange={(enabled) => update({
-                                    dockAllDisplays: enabled ? true : config.dockAllDisplays,
                                     dockDisabledDisplays: toggleDisplayDisabled(config.dockDisabledDisplays, display.id, enabled),
                                   })}
                                 />
@@ -1107,6 +1164,7 @@ export function App() {
                                 <span className="row-hint">{isRu ? "Верхняя панель:" : "Menu bar:"}</span>
                                 <Toggle
                                   label={`Menu bar on ${title}`}
+                                  disabled={!config.menuBar}
                                   checked={barEnabledOnThis}
                                   onChange={(enabled) => update({
                                     menuBarAllDisplays: enabled ? true : config.menuBarAllDisplays,
@@ -1189,76 +1247,7 @@ export function App() {
                       );
                     })}
                   </div>
-                </Row>
-              </Card>
-              <Card title={t.groupAppearance}>
-                <VisualChoices<DockPosition>
-                  label={t.dockPosition}
-                  value={config.dockPosition}
-                  options={[
-                    { value: "left", label: t.dockPositionLeft, preview: <DockPreview position="left" iconSize={config.iconSize} wallpaper={wallpaper} /> },
-                    { value: "bottom", label: t.dockPositionBottom, preview: <DockPreview position="bottom" iconSize={config.iconSize} wallpaper={wallpaper} /> },
-                    { value: "right", label: t.dockPositionRight, preview: <DockPreview position="right" iconSize={config.iconSize} wallpaper={wallpaper} /> },
-                  ]}
-                  onChange={(dockPosition) => update({ dockPosition })}
-                />
-                <SubRow
-                  label={t.dockPositionByDisplay}
-                  hint={t.dockPositionByDisplayHint}
-                  stacked
-                  open={Boolean(config.dockAllDisplays && displays.length > 1)}
-                >
-                  <div className="display-positions">
-                    {displays.map((display, index) => {
-                      const title = `${index + 1} · ${display.name}`;
-                      const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
-                      return (
-                        <div className="display-position-row" key={display.id}>
-                          <div className="display-position-info">
-                            <span className="display-position-name">{title}</span>
-                            <span className="display-position-meta">{meta}</span>
-                          </div>
-                          <Segmented<DisplayPositionChoice>
-                            label={`${t.dockPositionByDisplay}: ${title}`}
-                            value={displayPositionOf(config.dockPositionByDisplay, display.id)}
-                            options={[
-                              { value: "default", label: t.dockPositionDefault },
-                              { value: "left", label: t.dockPositionLeft },
-                              { value: "bottom", label: t.dockPositionBottom },
-                              { value: "right", label: t.dockPositionRight },
-                            ]}
-                            onChange={(choice) => update({
-                              dockPositionByDisplay: withDisplayPosition(
-                                config.dockPositionByDisplay,
-                                display.id,
-                                choice,
-                              ),
-                            })}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
                 </SubRow>
-                <Row label={t.dockMonitor}>
-                  <Select label={t.dockMonitor} value={config.dockAllDisplays ? allDisplaysValue : selectedDisplay?.id ?? config.dockMonitor ?? ""}
-                    options={monitorChoices} onChange={(dockMonitor) => update(dockMonitor === allDisplaysValue
-                      ? { dockAllDisplays: true }
-                      : { dockAllDisplays: false, dockMonitor: dockMonitor || null })} />
-                </Row>
-                {(displays.length !== 1 || config.dockApps === "display") && (
-                  <Row label={t.dockApps} hint={t.dockAppsHint}>
-                    <Select<DockApps> label={t.dockApps} value={config.dockApps ?? "all"}
-                      options={[{ value: "all", label: t.dockAppsAll }, { value: "display", label: t.dockAppsDisplay }]}
-                      onChange={(dockApps) => update({ dockApps })} />
-                  </Row>
-                )}
-                {(displays.length > 1 || config.startOnPointerDisplay) && (
-                  <Row label={t.startOnPointerDisplay} hint={t.startOnPointerDisplayHint}>
-                    <Toggle label={t.startOnPointerDisplay} checked={config.startOnPointerDisplay ?? false}
-                      onChange={(startOnPointerDisplay) => update({ startOnPointerDisplay })} />
-                  </Row>
-                )}
                 <Row label={t.dockEdgeGap}>
                   <Slider label={t.dockEdgeGap} value={config.dockEdgeGap ?? 8}
                     min={DOCK_EDGE_GAP.min} max={DOCK_EDGE_GAP.max}
@@ -1312,6 +1301,8 @@ export function App() {
                     </button>
                   ) : null}
                 </SubRow>
+              </Card>
+              <Card title={isRu ? "Увеличение и волна" : "Magnification and wave"}>
                 <Row icon={<SettingIcon name="magnification" />} label={t.magnification} hint={t.magnificationHint}>
                   <Toggle
                     label={t.magnification}
@@ -1328,8 +1319,6 @@ export function App() {
                     onChange={(magnifiedSize) => update({ magnifiedSize })}
                   />
                 </SubRow>
-              </Card>
-              <Card title={isRu ? "Анимация док-бара (Жидкая волна)" : "Dock Animation (Liquid Wave)"}>
                 <Row
                   label={isRu ? "Жидкий фон за иконками" : "Stretch background behind icons"}
                   hint={
@@ -1340,6 +1329,7 @@ export function App() {
                 >
                   <Toggle
                     label="Liquid wave dock background"
+                    disabled={!config.magnification}
                     checked={config.dockWaveBackground ?? true}
                     onChange={(dockWaveBackground) => update({ dockWaveBackground })}
                   />
@@ -1347,7 +1337,7 @@ export function App() {
                 <SubRow
                   label={isRu ? "Зазор над значками" : "Clearance above icons"}
                   hint={isRu ? "При 0% стекло уже обводит увеличенные значки. Слайдер добавляет зазор, не меняя размер значков." : "At 0%, the glass still fits around enlarged icons. Increase to add clearance without changing icon size."}
-                  open={config.dockWaveBackground ?? true}
+                  open={config.magnification && (config.dockWaveBackground ?? true)}
                 >
                   <Slider
                     label={isRu ? "Зазор над значками" : "Clearance above icons"}
@@ -1361,7 +1351,7 @@ export function App() {
                 <SubRow
                   label={isRu ? "Плавность и ширина волны" : "Wave spread & smoothness"}
                   hint={isRu ? "Ширина плавного плеча волны по соседним иконкам" : "Width of the smooth wave shoulders across neighboring icons"}
-                  open={config.dockWaveBackground ?? true}
+                  open={config.magnification && (config.dockWaveBackground ?? true)}
                 >
                   <Slider
                     label="Wave spread"
@@ -1376,12 +1366,14 @@ export function App() {
                   label={isRu ? "Охват волны увеличения" : "Magnification wave span"}
                   hint={
                     isRu
-                      ? "Сколько соседних иконок захватывает волна (30 = 3.0 иконки)"
-                      : "How many neighboring icons join the wave (30 = 3.0 icons)"
+                      ? "Радиус увеличения в ширинах значка"
+                      : "Magnification radius in icon widths"
                   }
                 >
                   <Slider
                     label="Magnification wave span"
+                    disabled={!config.magnification}
+                    formatValue={value => (value / 10).toLocaleString(language, { minimumFractionDigits: 1 })}
                     value={config.dockMagnifyRange ?? 30}
                     min={15}
                     max={60}
@@ -2179,7 +2171,13 @@ export function App() {
             <SearchSection
               t={t}
               search={config.search}
-              onChange={(patch) => update({ search: { ...config.search, ...patch } })}
+              onChange={(patch) => {
+                const search = { ...config.search, ...patch };
+                // A deliberate launcher choice also updates the single Win action.
+                const action = patch.style === "both" || patch.style === "launchpad"
+                  ? "launchpad" : patch.style === "spotlight" && config.winKeyMode === "launchpad" ? "search" : undefined;
+                update(action ? { search, winKeyMode: action } : { search });
+              }}
               flush={flushSettings}
             />
           ) : (
@@ -2201,6 +2199,7 @@ export function App() {
                 </Row>
               </Card>
               <Card title={t.updates}>
+                {!showBanner && <p className="card-note">{upstreamNotice}</p>}
                 <Row icon={<SettingIcon name="updates" />} label={t.checkUpdates} hint={t.checkUpdatesHint}>
                   <Toggle
                     label={t.checkUpdates}
@@ -2320,7 +2319,7 @@ function updateHint(t: Texts, state: UpdateState, version: string): string {
   }
 }
 
-const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "island", "search", "system"];
+const SECTIONS: readonly SectionId[] = ["dock", "start", "search", "appearance", "glass", "menubar", "island", "windows", "system"];
 
 const ICON_PROBLEMS: readonly IconProblem[] = ["format", "size", "square", "dimensions", "save"];
 /** What each refusal says. */
@@ -2392,8 +2391,12 @@ function gaugeName(t: Texts, gauge: UsageGauge): string {
 const windowTheme = (theme: Appearance) =>
   theme === "light" || theme === "dark" ? theme : null;
 
-function sectionTitle(t: Texts, section: SectionId): string {
+function sectionTitle(t: Texts, section: SectionId, isRu: boolean): string {
   switch (section) {
+    case "start":
+      return isRu ? "Пуск и клавиша Win" : "Start & Win key";
+    case "glass":
+      return isRu ? "Стекло и эффекты" : "Glass & effects";
     case "appearance":
       return t.appearance;
     case "dock":

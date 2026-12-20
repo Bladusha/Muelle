@@ -24,10 +24,10 @@ use crate::{
 };
 
 use super::{
-    Action, CIRCLE_GAP, CIRCLE_LINE, HEIGHT, HIT_SLOP, ICON_DIP, ICON_MARGIN, ICON_PRESSED_INSET,
-    ISLAND_EXPANDED_WIDTH, ITEM_GAP, Island, IslandAction, IslandHit, Look, MONITOR_COLUMN_GAP,
+    Action, CIRCLE_GAP, CIRCLE_LINE, HIT_SLOP, ICON_DIP, ICON_PRESSED_INSET,
+    ISLAND_EXPANDED_WIDTH, Island, IslandAction, IslandHit, Look, MONITOR_COLUMN_GAP,
     MONITOR_FONT, MONITOR_TUCK, MenuBar, PANEL_GAP, PANEL_RADIUS, PANEL_SHADOW_MARGIN,
-    PLAYER_CARD_WIDTH, SIDE_MARGIN, SQUARES_GAP, Span, animate_scale,
+    PLAYER_CARD_WIDTH, SQUARES_GAP, Span, animate_scale,
     controls::{volume_popover_layout, volume_span_under},
     glyph, icon_side, icon_time,
     island::{
@@ -229,8 +229,8 @@ impl MenuBar {
             noise.SetOpacity(base_theme.noise_opacity() * 0.85 * (f32::from(look.widgets.blur) / 100.0))?;
             layers.InsertAtTop(&noise)?;
         }
-        if look.widgets.border {
-            let border_h = base_theme.effective_stroke(scale).max(scale.max(1.0));
+        if look.widgets.border && base_theme.popup_border().A > 0 {
+            let border_h = base_theme.effective_stroke(scale);
             let border = c.CreateSpriteVisual()?;
             border.SetSize(Vector2 {
                 X: width,
@@ -241,16 +241,7 @@ impl MenuBar {
                 Y: height - border_h,
                 Z: 0.0,
             })?;
-            let border_color = {
-                let c_rim = base_theme.popup_border();
-                if c_rim.A > 0 {
-                    c_rim
-                } else if dark_ink {
-                    rgba(0, 0, 0, 36)
-                } else {
-                    rgba(255, 255, 255, 42)
-                }
-            };
+            let border_color = base_theme.popup_border();
             border.SetBrush(&c.CreateColorBrushWithColor(border_color)?)?;
             layers.InsertAtTop(&border)?;
         }

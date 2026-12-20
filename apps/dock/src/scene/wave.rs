@@ -51,29 +51,28 @@ impl WaveConfig {
     const EXTRA_PER_UNIT: f32 = 0.22;
     const BASE_ROUNDING: f32 = 0.20;
 
+    /// Allow for a discrete peak and its rounded outer shoulder on short
+    /// docks. The analytic magnifier alone only reserves the integral.
+    pub(crate) fn side_room(mag: &Magnifier, icon: f32, height: f32) -> f32 {
+        if !mag.focused || mag.max_scale <= 1.0 {
+            return (mag.max_growth() * 0.5).ceil();
+        }
+        let rise = icon * (mag.max_scale - 1.0);
+        let shoulder = 0.36 * height + (rise * 0.36).min(icon * 1.2);
+        // At either end only half the neighbouring slots can grow.
+        let end = rise * 0.5 + mag.max_growth() * 0.25 + shoulder;
+        (mag.max_growth() * 0.5 + rise * 0.1).max(end).ceil()
+    }
+
     pub(crate) fn maximum_extra(rise: f32) -> f32 {
         rise * (Self::BASE_ROUNDING + 1.5 * Self::EXTRA_PER_UNIT)
     }
 
-    /// Glass rises first on entry; icons return to rest first on exit.
-    /// Both use one damped progress value, so reversals and pointer sweeps
-    /// take the same continuous path without delayed input or timer resets.
+    /// One progress value keeps the artwork and the glass together on
+    /// entry, exit and reversals. In particular there is no glass-only frame.
     pub(crate) fn hover_amounts(self, progress: f32) -> (f32, f32) {
-        if !self.enabled {
-            return (progress, progress);
-        }
-        let p = f64::from(progress.clamp(0.0, 1.0));
-        let q = 1.0 - p;
-        let cap = (1.0 - q * q) as f32;
-        // The first roughly 20 ms at the dock's standard spring rate are
-        // glass-only. The square starts the icon phase with zero slope.
-        let z = ((p - 0.115) / 0.885).max(0.0);
-        let icons = if p == 1.0 {
-            1.0
-        } else {
-            (z * z * (1.85 - 0.85 * z)) as f32
-        };
-        (cap, icons)
+        let amount = progress.clamp(0.0, 1.0);
+        (amount, amount)
     }
 
     pub(crate) fn retarget_hover(self, spring: &mut Spring, target: f32) {
@@ -95,13 +94,42 @@ impl WaveConfig {
         progress: f32,
         magnifier: &Magnifier,
     ) -> Magnified {
-        let (cap, icons) = self.hover_amounts(progress);
-        let mut state = magnify(layout, cursor, icons, magnifier);
-        if self.enabled && !layout.slots.is_empty() {
-            // Only the cap's vertical amount leads. Both stay attached to
-            // the same live pointer and elastic slot coordinates.
-            state.wave_strength = (magnifier.max_scale - 1.0) * cap;
+        let mut state = magnify(layout, cursor, progress, magnifier);
+        if !self.enabled || !magnifier.focused || state.wave_strength <= 0.0 {
+            return state;
         }
+        // The integral of the magnifier is a poor estimate for discrete,
+        // narrow peaks. Sum the actual growth and keep each resting gap.
+        let mut total = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for (r, slot) in state.rects.iter().zip(&layout.slots) {
+            let growth = r.width - slot.rect.width;
+            total += growth;
+            peak = peak.max(growth);
+        }
+        let mut offset = -total * 0.5;
+        let mut moment = 0.0;
+        let mut weight = 0.0;
+        for (r, slot) in state.rects.iter_mut().zip(&layout.slots) {
+            let growth = r.width - slot.rect.width;
+            r.x = slot.rect.x + offset;
+            offset += growth;
+            let w = growth * growth;
+            moment += w * (r.x + 0.5 * r.width);
+            weight += w;
+        }
+        if weight > 0.0 {
+            state.wave_center = moment / weight;
+        }
+        state.left = -total * 0.5;
+        state.right = layout.width + total * 0.5;
+        state.wave_left = state.left;
+        state.wave_right = state.right;
+        state.wave_strength = layout
+            .slots
+            .iter()
+            .find(|s| s.kind == ItemKind::Icon)
+            .map_or(0.0, |s| peak / s.rect.width.max(1.0));
         state
     }
 }
@@ -462,6 +490,100 @@ pub(super) fn compute_profile_derived(
         };
         *outboard += (sizing.min((end - start) * 0.46).max(0.05) - *outboard) * weight;
     }
+    sample_profile(
+        left, right, radius, center, curve, half_drop, extra_gain, ease_left, ease_right,
+    )
+}
+
+/// Follow the enlarged artwork, including the space between neighbouring
+/// icons. The profile is resolved once, before bounce and drag corrections.
+pub(super) fn supported_profile(
+    state: &Magnified,
+    layout: &Layout,
+    radius: f32,
+    icon: f32,
+    padding: f32,
+    wave: WaveConfig,
+) -> Option<WaveProfile> {
+    let rise = state.wave_strength * icon;
+    if rise < 0.25 {
+        return None;
+    }
+    let center = state.wave_center;
+    let spread = wave.spread.clamp(0.5, 1.8);
+    let extra = rise * WaveConfig::EXTRA_PER_UNIT * wave.clearance.clamp(0.0, 1.5);
+    let height = rise + (rise * 0.065).min(padding * 0.65);
+    let mut half_width = 0.5 * (icon + rise) + padding * 0.25;
+    let mut left = state.left;
+    let mut right = state.right;
+    let mut left_limit = f32::INFINITY;
+    let mut right_limit = f32::NEG_INFINITY;
+    let unit = DropCurve::new(height, height * 0.87, 1.0, spread, 0.0);
+    for (r, slot) in state.rects.iter().zip(&layout.slots) {
+        if slot.kind != ItemKind::Icon {
+            continue;
+        }
+        let support = -r.y + padding * 0.48;
+        if support <= 0.0 {
+            continue;
+        }
+        let far = (center - r.x).abs().max((r.x + r.width - center).abs()) + padding * 0.12;
+        // Solve for the width needed at the outermost protected corner.
+        let (mut lo, mut hi) = (0.0, 2.5);
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            if unit.sample(mid).0 >= support {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let influence = smootherstep((support / (padding * 0.25).max(1.0)).min(1.0));
+        let needed = far / lo.max(0.5);
+        half_width += (needed - half_width).max(0.0) * influence;
+        let room = (support * 0.36).min(icon * 1.2) + padding * 0.18;
+        // Extend the shoulders only near an end. The outside corner is
+        // rounded and the slope reaches zero before it turns down the wall.
+        let edge = (support / padding.max(1.0)).clamp(0.0, 1.0);
+        let margin = (radius + room) * smootherstep(edge);
+        left = left.min(r.x - margin);
+        right = right.max(r.x + r.width + margin);
+        left_limit = left_limit.min(r.x + (1.0 - edge) * (icon + rise));
+        right_limit = right_limit.max(r.x + r.width + (edge - 1.0) * (icon + rise));
+    }
+    let radius = radius.min((right - left) * 0.5);
+    let ease = (half_width * 1.12).min((right - left - 2.0 * radius) * 0.46);
+    let ease_left = ease.min(left_limit - left - radius).max(1.0);
+    let ease_right = ease.min(right - radius - right_limit).max(1.0);
+    let width = half_width * (1.0 + 0.16 * (spread - 0.5));
+    let curve = DropCurve::new(height, height * 0.87, width, spread, height.min(1.0) * 0.5);
+    sample_profile(
+        left,
+        right,
+        radius,
+        center,
+        curve,
+        2.5 * width,
+        1.0 + extra / height,
+        ease_left,
+        ease_right,
+    )
+}
+
+fn sample_profile(
+    left: f32,
+    right: f32,
+    radius: f32,
+    center: f32,
+    curve: DropCurve,
+    half_drop: f32,
+    extra_gain: f32,
+    ease_left: f32,
+    ease_right: f32,
+) -> Option<WaveProfile> {
+    let start = left + radius;
+    let end = right - radius;
+    let center = center.clamp(start, end);
     let fade = |distance: f32, sign: f32, extent: f32| {
         let t = (distance / extent).clamp(0.0, 1.0);
         let q = 1.0 - t;
@@ -469,6 +591,10 @@ pub(super) fn compute_profile_derived(
     };
     let mut knots = Vec::with_capacity(2 * CURVE_STEPS + 5);
     knots.extend([start, start + ease_left, center, end - ease_right, end]);
+    for i in 1..8 {
+        let t = i as f32 / 8.0;
+        knots.extend([start + ease_left * t, end - ease_right * t]);
+    }
     for i in 1..=CURVE_STEPS {
         let offset = half_drop * i as f32 / CURVE_STEPS as f32;
         knots.extend([center - offset, center + offset]);
@@ -1116,7 +1242,72 @@ mod tests {
     }
 
     #[test]
-    fn background_leads_growth_and_icons_lead_retraction_without_rebound() {
+    fn spacious_wave_tracks_visible_art_at_four_times_zoom() {
+        let config = WaveConfig {
+            enabled: true,
+            clearance: 0.0,
+            spread: 0.5,
+        };
+        let metrics = Metrics {
+            icon: 40.0,
+            gap: 16.0,
+            padding: 12.0,
+            ..M
+        };
+        let dock = layout(&[ItemKind::Icon; 12], &metrics);
+        let mag = Magnifier {
+            range: 84.0,
+            max_scale: 4.0,
+            focused: true,
+        };
+        let height = dock.height;
+        let radius = height * 0.36;
+        let mut largest_gap = 0.0_f32;
+        let mut largest_empty = 0.0_f32;
+        for progress in [0.05, 0.15, 0.4, 0.7, 1.0] {
+            for x in 12..=(dock.width as usize - 12) {
+                let cursor = x as f32;
+                let mut state = config.hover_magnify(&dock, cursor, progress, &mag);
+                let profile = supported_profile(&state, &dock, radius, 40.0, 12.0, config).unwrap();
+                for r in &mut state.rects {
+                    *r = profile.fit_icon(*r, height, 40.0, 0.9);
+                }
+                let empty = profile.top_ext
+                    + state
+                        .rects
+                        .iter()
+                        .map(|r| r.y)
+                        .fold(f32::INFINITY, f32::min);
+                let gap = state
+                    .rects
+                    .windows(2)
+                    .map(|p| p[1].x - p[0].x - p[0].width)
+                    .fold(0.0, f32::max);
+                largest_gap = largest_gap.max(gap);
+                largest_empty = largest_empty.max(empty);
+                assert!(
+                    empty <= 21.,
+                    "cursor {cursor}, progress {progress}, empty {empty}"
+                );
+                assert!(gap < 21., "cursor {cursor}, progress {progress}, gap {gap}");
+                assert!(
+                    state
+                        .rects
+                        .iter()
+                        .all(|r| profile.contains_rect(*r, height, 0.5))
+                );
+            }
+        }
+        eprintln!("Max gap {largest_gap:.2}, max empty crown {largest_empty:.2}");
+        for index in 0..dock.slots.len() {
+            let state = config.hover_magnify(&dock, icon_center(&dock, index), 1.0, &mag);
+            let shape = supported_profile(&state, &dock, radius, 40.0, 12.0, config).unwrap();
+            assert!(shape.fit_icon(state.rects[index], height, 40.0, 0.9).width > 159.5);
+        }
+    }
+
+    #[test]
+    fn glass_and_icons_track_the_same_progress_without_rebound() {
         let config = WaveConfig {
             enabled: true,
             clearance: 0.0,
@@ -1180,19 +1371,8 @@ mod tests {
                 previous = (cap, icons);
             }
             assert!(s.is_settled() && previous == (1.0, 1.0));
-            assert!(
-                first_icon.unwrap() > first_cap.unwrap(),
-                "no drawn glass-first frame at {hz}Hz"
-            );
-            let lead = (half_icon.unwrap() - half_cap.unwrap()) as f32 * dt;
-            assert!(
-                (0.032..0.060).contains(&lead),
-                "unexpected lead {lead:.3}s at {hz}Hz"
-            );
-            if hz > 900.0 {
-                eprintln!("50% glass-to-icon entry lead: {:.0}ms", lead * 1000.0);
-            }
-
+            assert_eq!(half_icon, half_cap);
+            assert!(first_icon.unwrap() <= first_cap.unwrap());
             config.retarget_hover(&mut s, 0.0);
             let mut first_cap_move = None;
             let mut first_icon_move = None;
@@ -1222,8 +1402,8 @@ mod tests {
                 }
                 previous = (cap, icons);
             }
-            assert!(first_icon_move.unwrap() < first_cap_move.unwrap());
-            assert!(first_flat_icon.unwrap() < first_flat_cap.unwrap());
+            assert_eq!(first_icon_move, first_cap_move);
+            assert_eq!(first_flat_icon, first_flat_cap);
             assert!(s.is_settled() && previous == (0.0, 0.0));
         }
 
@@ -1250,7 +1430,7 @@ mod tests {
             }
         }
         let full = config.hover_magnify(&dock, cursor, 1.0, &mag);
-        assert_eq!(full, magnify(&dock, cursor, 1.0, &mag));
+        assert_eq!(full.rects[8].width, 160.0);
         assert_eq!(
             config.hover_magnify(&dock, cursor, 0.0, &mag),
             magnify(&dock, cursor, 0.0, &mag)

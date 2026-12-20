@@ -38,8 +38,8 @@ use crate::scene::{Frame, Scene, SceneInput, SlotContent, Theme};
 
 use super::{
     APPBAR_CALLBACK, App, ENTER_HALO, Entry, FLOAT_MARGIN, HIDE_DELAY_MS, HIDE_TIMER, HOVER_OMEGA,
-    LABEL_ROOM, LEAVE_HALO, Outside, RANGE_IN_ICONS, REVEAL_STRIP, Role, SHADOW_ROOM,
-    SIDE_LABEL_MAX, Stage, StageKey, WM_MOUSELEAVE, place,
+    LABEL_ROOM, LEAVE_HALO, Outside, REVEAL_STRIP, Role, SHADOW_ROOM, SIDE_LABEL_MAX, Stage,
+    StageKey, WM_MOUSELEAVE, place,
     rendering::{dock_origin, indicator_edge_padding},
     window_of, with_app, with_app_then,
 };
@@ -329,6 +329,7 @@ impl App {
             max_scale,
             magnify_range,
             focused_magnification: self.config.dock_wave_background,
+            start_icon_style: self.config.start_icon_style,
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
             weather_compact: false,
@@ -388,13 +389,13 @@ impl App {
         let mut dock = layout(&kinds, &metrics);
         let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
         let range_icons = self.magnify_range_icons();
-        let spread = if edge.is_vertical() {
-            Magnifier {
+        let spread = if edge.is_vertical() || key.focused_magnification {
+            let mag = Magnifier {
                 range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
                 focused: key.focused_magnification,
-            }
-            .max_growth()
+            };
+            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, dock.height)
         } else {
             0.0
         };
@@ -412,7 +413,8 @@ impl App {
             max_scale,
             focused: key.focused_magnification,
         };
-        let side_growth = (magnifier.max_growth() / 2.0).ceil();
+        let side_growth =
+            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, dock.height);
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
         let margin = px(key.edge_gap as f32);
         let (dock_x, dock_y) = dock_origin(
@@ -462,7 +464,15 @@ impl App {
         };
         let wave_extra = crate::scene::WaveConfig::maximum_extra(rise).ceil() + px(4.0);
         let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
-        let window_zone = zone(room_x, room_top, room_x, room.max(margin));
+        // Shadow overscan must never put the lens sampling area across
+        // another display or beyond the screen texture.
+        let bounds = zone(room_x, room_top, room_x, room.max(margin));
+        let window_zone = RECT {
+            left: bounds.left.max(screen.left),
+            top: bounds.top.max(screen.top),
+            right: bounds.right.min(screen.right),
+            bottom: bounds.bottom.min(screen.bottom),
+        };
         let window_frame = DockFrame::new(
             edge,
             (

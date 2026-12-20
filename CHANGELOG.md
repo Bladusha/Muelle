@@ -8,6 +8,12 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
+- Keep the wave and magnified icons together, including the first and last icons at 4× zoom. Match the glass rim and refraction to both sides of the wave.
+- Separate glass and Start settings. Configure the compact Start menu, preview it, and use the same action for the Windows key and dock button.
+
+- Sincroniza la onda con los iconos ampliados, incluso en los extremos a 4×. Ajusta el borde y la refracción a ambos lados de la onda.
+- Separa los ajustes de cristal e Inicio. Personaliza el menú compacto, abre una vista previa y elige una misma acción para la tecla Windows y el botón del dock.
+
 ## [0.1.40]
 
 ### English

@@ -19,6 +19,7 @@ pub const DROP_MS: u32 = 220;
 pub const HOLD_MS: u32 = 450;
 
 pub struct Launch {
+    pub compact: bool,
     /// The screen's size, in device independent pixels.
     pub width: f32,
     pub height: f32,
@@ -40,6 +41,15 @@ pub struct Launch {
 
 impl Launch {
     pub fn screen(&self) -> Screen {
+        if self.compact {
+            return launchpad::start_screen(
+                self.width,
+                self.height,
+                self.pinned.len(),
+                self.apps.len(),
+                self.page,
+            );
+        }
         launchpad::screen(
             self.width,
             self.height,
@@ -52,6 +62,9 @@ impl Launch {
 
     /// Where the results panel of a search goes.
     pub fn panel_origin(&self, panel_width: f32) -> (f32, f32) {
+        if self.compact {
+            return (0.0, 0.0);
+        }
         ((self.width - panel_width) / 2.0, SEARCH_TOP - 8.0)
     }
 

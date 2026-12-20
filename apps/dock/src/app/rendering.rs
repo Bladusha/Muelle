@@ -22,9 +22,8 @@ use crate::thumbnails::Corners;
 
 use super::{
     App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LEAVE_HALO,
-    RANGE_IN_ICONS, REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM,
-    SIDE_LABEL_MAX, START_ID, Stage, StageKey, TRIM_DELAY_MS, TRIM_TIMER, place, window_id,
-    window_of,
+    REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM, SIDE_LABEL_MAX, START_ID,
+    Stage, StageKey, TRIM_DELAY_MS, TRIM_TIMER, place, window_id, window_of,
 };
 
 /// Minimum screen-edge padding needed for open-app indicator dots when enabled.
@@ -241,6 +240,7 @@ impl App {
             max_scale,
             magnify_range,
             focused_magnification: self.config.dock_wave_background,
+            start_icon_style: self.config.start_icon_style,
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
             weather_compact: self.config.weather_compact,
@@ -335,13 +335,13 @@ impl App {
         // under the menu bar and the last off screen: room is kept for it.
         // It scales with the icons, so one ratio fits both exactly.
         let range_icons = self.magnify_range_icons();
-        let spread = if edge.is_vertical() {
-            Magnifier {
+        let spread = if edge.is_vertical() || key.focused_magnification {
+            let mag = Magnifier {
                 range: range_icons * (metrics.icon + metrics.gap),
                 max_scale,
                 focused: key.focused_magnification,
-            }
-            .max_growth()
+            };
+            2.0 * crate::scene::WaveConfig::side_room(&mag, metrics.icon, dock.height)
         } else {
             0.0
         };
@@ -366,7 +366,14 @@ impl App {
             .values()
             .copied()
             .fold((metrics.icon * max_scale).round(), |acc, size| {
-                acc.max((size.clamp(32, 128) as f32 * scale).round())
+                acc.max(
+                    (size.clamp(
+                        muelle_config::ICON_SIZE_RANGE.0,
+                        muelle_config::MAX_MAGNIFIED_SIZE,
+                    ) as f32
+                        * scale)
+                        .round(),
+                )
             })
             .max(1.0) as u32;
         self.prepare_assets(max_wanted, scale, key.look, edge);
@@ -377,7 +384,8 @@ impl App {
             focused: key.focused_magnification,
         };
 
-        let side_growth = (magnifier.max_growth() / 2.0).ceil();
+        let side_growth =
+            crate::scene::WaveConfig::side_room(&magnifier, metrics.icon, dock.height);
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
 
         // Position relative to the screen, not the work area; the work area
@@ -447,7 +455,15 @@ impl App {
         };
         let wave_extra = crate::scene::WaveConfig::maximum_extra(rise).ceil() + px(4.0);
         let (room_x, room_top) = (room + side_growth, rise + wave_extra + label_room);
-        let window_zone = zone(room_x, room_top, room_x, room.max(margin));
+        // Shadow overscan must never put the lens sampling area across
+        // another display or beyond the screen texture.
+        let bounds = zone(room_x, room_top, room_x, room.max(margin));
+        let window_zone = RECT {
+            left: bounds.left.max(screen.left),
+            top: bounds.top.max(screen.top),
+            right: bounds.right.min(screen.right),
+            bottom: bounds.bottom.min(screen.bottom),
+        };
         let window_frame = DockFrame::new(
             edge,
             (

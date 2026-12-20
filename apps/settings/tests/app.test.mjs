@@ -502,10 +502,19 @@ test("a late initial wallpaper read cannot overwrite an explicit successful choi
   } finally { unmount(); }
 });
 
-test("Bluetooth has no duplicate setting even with an old saved visibility override", () => {
+test("only the fork visibility switch controls Bluetooth, ignoring old overrides", async () => {
   for (const language of Object.keys(texts)) for (const menuBarBluetooth of [false, true]) {
     const view = fixture("menubar", { language, menuBar: true, menuBarBluetooth });
-    assert.doesNotMatch(renderToStaticMarkup(view.body()), /Bluetooth/i);
+    const unmount = await view.mount();
+    try {
+      const controls = [...elements(view.body())].filter(node => node.props.label === "Bluetooth" && "checked" in node.props);
+      assert.equal(controls.length, 1);
+      assert.equal(controls[0].props.checked, true);
+      view.change("Bluetooth", false);
+      view.fire(32);
+      await settle();
+      assert.deepEqual(view.calls, [{ menuBarShowBluetooth: false }]);
+    } finally { unmount(); }
   }
 });
 
@@ -524,7 +533,11 @@ test("retired Windows status-item overrides expose no controls and create no sav
       texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
       texts[language].menuBarDimInactive,
       texts[language].menuBarLocalMusic,
-      texts[language].menuBarCircle, texts[language].menuBarCircleMenu]);
+      texts[language].menuBarCircle, texts[language].menuBarCircleMenu,
+      "Custom background opacity", "Custom background color", "Bottom hairline border",
+      "Active app name", "Clock", "Show date", "Control Center", "Search", "Network", "Volume",
+      "Bluetooth", "Battery", "Input language", "System tray icons", "Hidden icons chevron",
+      "Task View", "Windows Widgets"]);
       const island = fixture("island", {
         language, menuBarMusic: true, aiUsage: true, menuBarSearch: old, menuBarTaskView: old,
         menuBarWidgets: old, menuBarBatteryPercent: old, menuBarIconAnimation: old, menuBarIslandShadow: old
@@ -1845,4 +1858,16 @@ test("sliders render the tactile pill track, ticks, vertical handle, and safe ed
     assert.ok(html.includes('aria-valuetext="8"'));
     assert.ok(html.includes('<output class="slider-value" aria-hidden="true">8</output>'));
   } finally { cleanupSearch(); }
+});
+
+test("Start grid edits keep earlier controls and use their own settings", async () => {
+  const view = fixture("start", { winKeyMode: "customStart" });
+  const unmount = await view.mount();
+  try {
+    view.change("Start columns", 8);
+    view.change("Start opacity", 0);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { winMenu: { columns: 8, rows: 4, corners: 28, opacity: 0 } });
+  } finally { unmount(); }
 });

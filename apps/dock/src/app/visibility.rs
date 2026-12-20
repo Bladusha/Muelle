@@ -278,6 +278,9 @@ impl App {
     }
 
     pub(super) fn icon_size_on(&self, screen: RECT) -> u32 {
+        if !self.config.dock_all_displays {
+            return self.config.icon_size;
+        }
         self.display_id_of(screen)
             .and_then(|id| {
                 self.config
@@ -290,6 +293,9 @@ impl App {
     }
 
     pub(super) fn magnified_size_on(&self, screen: RECT) -> u32 {
+        if !self.config.dock_all_displays {
+            return self.config.magnified_size;
+        }
         self.display_id_of(screen)
             .and_then(|id| {
                 self.config
@@ -298,7 +304,12 @@ impl App {
                     .find(|(k, _)| k.eq_ignore_ascii_case(id))
                     .map(|(_, &v)| v)
             })
-            .map_or(self.config.magnified_size, |v| v.clamp(32, 128))
+            .map_or(self.config.magnified_size, |v| {
+                v.clamp(
+                    muelle_config::ICON_SIZE_RANGE.0,
+                    muelle_config::MAX_MAGNIFIED_SIZE,
+                )
+            })
     }
 
     pub(super) fn max_scale_on(&self, screen: RECT) -> f32 {
@@ -313,7 +324,10 @@ impl App {
     pub(super) fn display_content_on(&self, screen: RECT) -> muelle_config::DockDisplayContent {
         use muelle_config::{DockApps, DockDisplayContent};
         let chosen = self
-            .display_id_of(screen)
+            .config
+            .dock_all_displays
+            .then(|| self.display_id_of(screen))
+            .flatten()
             .and_then(|id| {
                 self.config
                     .dock_content_by_display

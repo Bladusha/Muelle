@@ -141,7 +141,7 @@ pub(super) fn armed() -> bool {
 
 pub(super) fn preflight(app: &mut App) -> Result<()> {
     STATE.with(|slot| {
-        let mut state = slot.borrow_mut();
+        let state = slot.borrow();
         if state.pending.is_some() || state.live.is_some() {
             return Ok(());
         }

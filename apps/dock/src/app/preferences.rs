@@ -7,7 +7,7 @@ use muelle_config::{Config, DockGroup, MenuBarIcon};
 use muelle_core::roster::{Group, Roster};
 use muelle_shell::{
     pins::{app_exists, taskbar_pins, taskbar_pins_if_readable},
-    system::{monitor_at, monitor_rects, primary_monitor},
+    system::{monitor_at, primary_monitor},
     tracker::{self, normalize_id},
 };
 
@@ -207,7 +207,19 @@ impl App {
         if dock_geometry_only(&self.config, &config) {
             self.stop_mascot();
             self.config = config;
-            return self.refresh_dock();
+            self.refresh_dock()?;
+            return self.render();
+        }
+        if config
+            == (Config {
+                dock_wave_strength: config.dock_wave_strength,
+                dock_wave_spread: config.dock_wave_spread,
+                ..self.config.clone()
+            })
+        {
+            self.config = config;
+            self.render_dock_mirrors()?;
+            return self.render();
         }
         let appearance_changed = config.appearance != self.config.appearance
             || config.menu_bar_appearance != self.config.menu_bar_appearance
@@ -236,6 +248,7 @@ impl App {
             || config.glass != self.config.glass
             || config.language != self.config.language
             || config.win_key_mode != self.config.win_key_mode
+            || config.win_menu != self.config.win_menu
             || config.win_menu_monitor != self.config.win_menu_monitor
             || config.pinned != self.config.pinned;
         let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
@@ -612,6 +625,8 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
             dock_density: next.dock_density,
             dock_edge_gap: next.dock_edge_gap,
             dock_window_gap: next.dock_window_gap,
+            dock_wave_background: next.dock_wave_background,
+            dock_magnify_range: next.dock_magnify_range,
             // The icons' tiles change the Dock's pictures alone (#195).
             icon_tiles: next.icon_tiles,
             icon_tile_colors: next.icon_tile_colors.clone(),

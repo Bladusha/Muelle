@@ -7,12 +7,13 @@ use muelle_shell::system::icon_font;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext,
-    ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
@@ -102,6 +103,9 @@ pub struct Look {
     pub glass_tint_opacity: Option<u8>,
     pub glass_tint_color: Option<[u8; 3]>,
     pub glass_border_enabled: bool,
+    pub glass_specular: bool,
+    pub glass_sheen: u32,
+    pub lens: muelle_config::LensStyle,
     pub glass_border_width: u32,
     pub glass_border_opacity: u32,
     pub glass_border_color: Option<[u8; 3]>,
@@ -271,7 +275,7 @@ fn background(look: &Look) -> D2D1_COLOR_F {
         let base = look
             .glass_tint_opacity
             .map_or(cover, |pct| f32::from(pct.min(100)) / 100.0);
-        (base * look.opacity).clamp(0.08, 0.97)
+        (base * look.opacity).clamp(0.0, 1.0)
     } else {
         1.0
     };
@@ -655,9 +659,10 @@ impl Renderer {
             icons: &self.icons,
             blocks: &self.blocks,
             look: view.look,
+            height: size.1 as f32 / scale,
         };
         let bitmaps = &mut self.bitmaps;
-        let corners = if view.launch.is_some() {
+        let corners = if view.launch.is_some_and(|l| !l.compact) {
             0.0
         } else {
             view.look.corners
@@ -736,6 +741,7 @@ impl Renderer {
 
 /// What every layer of a frame is painted from.
 struct Paints<'a> {
+    height: f32,
     dwrite: &'a IDWriteFactory,
     formats: &'a Formats,
     icons: &'a HashMap<String, Icon>,
@@ -764,6 +770,7 @@ impl Paints<'_> {
             icons: self.icons,
             blocks: self.blocks,
             palette: Palette::new(&self.look),
+            height: self.height,
             look: self.look,
         });
         *bitmaps = target.bitmaps;
@@ -888,6 +895,7 @@ fn glyph(kind: Kind) -> &'static str {
 
 /// Borrowed pieces needed during one frame.
 struct Painter<'a> {
+    height: f32,
     target: &'a mut Target,
     dwrite: &'a IDWriteFactory,
     formats: &'a Formats,
@@ -933,24 +941,63 @@ impl Painter<'_> {
             return;
         }
         let stroke = (self.look.glass_border_width.clamp(5, 30) as f32 / 10.0).max(0.5);
-        // SAFETY: Drawing on the surface of the frame in progress.
-        unsafe {
-            let size = self.target.surface.GetSize();
-            let half = stroke * 0.5;
-            let rim = D2D1_ROUNDED_RECT {
-                rect: rect(
-                    half,
-                    half,
-                    self.look.width.min(size.width) - half,
-                    size.height - half,
-                ),
+        // The render target can be a larger shared atlas. Follow the actual
+        // window, including its lower edge, at every DPI.
+        let outline = |width: f32| {
+            let half = width * 0.5;
+            D2D1_ROUNDED_RECT {
+                rect: rect(half, half, self.look.width - half, self.height - half),
                 radiusX: (self.look.corners - half).max(0.0),
                 radiusY: (self.look.corners - half).max(0.0),
-            };
-            self.target.brush.SetColor(&self.palette.rim);
-            self.target
-                .surface
-                .DrawRoundedRectangle(&rim, &self.target.brush, stroke, None);
+            }
+        };
+        let surface = &self.target.surface;
+        let rim = self.palette.rim;
+        let lens = self.look.lens;
+        let liquid =
+            self.look.material == Material::LiquidGlass && self.look.glass.is_translucent();
+        // SAFETY: The brush, stops and outlines live through the draw call.
+        unsafe {
+            if liquid && lens.enabled && lens.glow > 0 {
+                let glow = f32::from(lens.glow) * 0.0025;
+                let width = f32::from(lens.glow_width_tenths) / 10.0;
+                for layer in 1..=4 {
+                    let band = stroke + width * layer as f32 / 4.0;
+                    self.target.brush.SetColor(&D2D1_COLOR_F {
+                        a: rim.a * glow,
+                        ..rim
+                    });
+                    surface.DrawRoundedRectangle(&outline(band), &self.target.brush, band, None);
+                }
+            }
+            if self.look.glass_specular && self.look.glass_sheen > 0 {
+                let gain = self.look.glass_sheen as f32 / 100.0;
+                let stops = [(0.0, 0.9), (0.32, -0.15), (0.64, -0.60), (1.0, 0.55)].map(
+                    |(position, contrast)| D2D1_GRADIENT_STOP {
+                        position,
+                        color: D2D1_COLOR_F {
+                            a: (rim.a * (1.0 + gain * contrast)).clamp(0.0, 1.0),
+                            ..rim
+                        },
+                    },
+                );
+                let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2::new(0.0, 0.0),
+                    endPoint: Vector2::new(self.look.width * 0.22, self.height),
+                };
+                if let Ok(colors) = surface.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) && let Ok(brush) =
+                    surface.CreateLinearGradientBrush(&properties, None, &colors)
+                {
+                    surface.DrawRoundedRectangle(&outline(stroke), &brush, stroke, None);
+                    return;
+                }
+            }
+            self.target.brush.SetColor(&rim);
+            surface.DrawRoundedRectangle(&outline(stroke), &self.target.brush, stroke, None);
         }
     }
 
@@ -1338,6 +1385,9 @@ mod tests {
             glass_tint_opacity: None,
             glass_tint_color: None,
             glass_border_enabled: true,
+            glass_specular: true,
+            glass_sheen: 100,
+            lens: Default::default(),
             glass_border_width: 10,
             glass_border_opacity: 100,
             glass_border_color: None,

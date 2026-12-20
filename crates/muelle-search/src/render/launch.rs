@@ -61,14 +61,42 @@ impl Painter<'_> {
         };
         // The wallpaper keeps its colours, only darker or paler. Without it,
         // a colour of our own hides what is behind.
-        let shade = match (self.look.mirrored, self.look.dark) {
-            (true, true) => color(0, 0, 0, self.look.dim),
-            (true, false) => color(255, 255, 255, self.look.dim),
-            (false, true) => color(24, 20, 86, alpha),
-            (false, false) => color(226, 232, 246, alpha),
+        let shade = if launch.compact {
+            self.palette.background
+        } else {
+            match (self.look.mirrored, self.look.dark) {
+                (true, true) => color(0, 0, 0, self.look.dim),
+                (true, false) => color(255, 255, 255, self.look.dim),
+                (false, true) => color(24, 20, 86, alpha),
+                (false, false) => color(226, 232, 246, alpha),
+            }
         };
         // SAFETY: Drawing on the surface of the frame in progress.
         unsafe { self.target.surface.Clear(Some(&shade)) };
+        if launch.compact {
+            self.draw_rim();
+            if !view.field.is_empty() {
+                self.draw_contents(view, chip_areas)?;
+                self.draw_popup(view, launch);
+                return Ok(());
+            }
+            let footer = launch.height - 70.0;
+            self.fill(
+                rect(20.0, footer, launch.width - 20.0, footer + 1.0),
+                0.0,
+                self.palette.line,
+            );
+            let pages = launch.screen().pages;
+            if pages > 1 {
+                let mid = launch.width / 2.0;
+                self.text(
+                    &format!("{}  /  {}", launch.page + 1, pages),
+                    &self.formats.label,
+                    rect(mid - 44.0, footer + 14.0, mid + 44.0, footer + 58.0),
+                    self.palette.muted,
+                );
+            }
+        }
         if !view.field.is_empty() {
             self.draw_results(view, launch, chip_areas)?;
             self.draw_popup(view, launch);
@@ -79,6 +107,31 @@ impl Painter<'_> {
         for &(slot, area) in &launch.screen().cells {
             match slot {
                 Slot::Search => self.draw_pill(view, area),
+                Slot::Page(i) if launch.compact => {
+                    let tab = area.top < 110.0;
+                    let label = if tab {
+                        if i == 0 {
+                            view.strings.pinned
+                        } else {
+                            view.strings.all_apps
+                        }
+                    } else if i < launch.page {
+                        "\u{E76B}"
+                    } else {
+                        "\u{E76C}"
+                    };
+                    self.fill(of(area), area.height / 2.0, self.palette.chip);
+                    self.text(
+                        label,
+                        if tab {
+                            &self.formats.label
+                        } else {
+                            &self.formats.glyph
+                        },
+                        of(area),
+                        self.palette.text,
+                    );
+                }
                 Slot::Page(i) => {
                     let (x, y) = (area.left + 7.0, area.top + 7.0);
                     let dot = if i == launch.page {
@@ -104,6 +157,9 @@ impl Painter<'_> {
                         rect(x + 48.0, y, area.left + area.width, y + 36.0),
                         self.palette.text,
                     );
+                }
+                Slot::Settings => {
+                    self.text("\u{E713}", &self.formats.glyph, of(area), self.palette.text);
                 }
                 Slot::Power => {
                     self.fill(of(area), area.height / 2.0, self.palette.chip);
@@ -197,8 +253,9 @@ impl Painter<'_> {
         held: bool,
         faded: bool,
     ) -> Result<()> {
-        let left = area.left + (area.width - ICON) / 2.0;
-        let icon = rect(left, area.top + 10.0, left + ICON, area.top + 10.0 + ICON);
+        let side = ICON.min(area.height - 44.0);
+        let left = area.left + (area.width - side) / 2.0;
+        let icon = rect(left, area.top + 10.0, left + side, area.top + 10.0 + side);
         if selected && !held {
             let around = rect(
                 icon.left - 8.0,

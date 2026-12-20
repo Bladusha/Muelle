@@ -275,7 +275,7 @@ fn open_release_notes(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn open_repository() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
-        launcher::open("https://github.com/crafter-station/Muelle")
+        launcher::open("https://github.com/Bladusha/Muelle")
             .map_err(|error| error.to_string())
     })
     .await
@@ -540,6 +540,7 @@ fn main() {
             wallpaper_preview,
             wallpapers::wallpaper_selection,
             wallpapers::apply_wallpaper,
+            search::preview_start,
             search::search_status,
             search::suspend_search_hotkey,
             search::rebuild_search_index,

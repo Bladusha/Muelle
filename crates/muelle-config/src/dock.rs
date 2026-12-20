@@ -260,6 +260,7 @@ pub enum DockDisplayContent {
 pub enum WinKeyMode {
     #[default]
     CustomStart,
+    Launchpad,
     Search,
     Windows,
 }
@@ -283,4 +284,34 @@ pub fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
     Some([r, g, b])
+}
+
+/// Compact Start uses its own geometry, independently of Spotlight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WinMenu {
+    pub columns: u8,
+    pub rows: u8,
+    pub corners: u8,
+    pub opacity: u8,
+}
+
+impl Default for WinMenu {
+    fn default() -> Self {
+        Self {
+            columns: 6,
+            rows: 4,
+            corners: 28,
+            opacity: 54,
+        }
+    }
+}
+
+impl WinMenu {
+    pub fn sanitize(&mut self) {
+        self.columns = self.columns.clamp(4, 8);
+        self.rows = self.rows.clamp(3, 6);
+        self.corners = self.corners.min(48);
+        self.opacity = self.opacity.min(100);
+    }
 }

@@ -131,7 +131,9 @@ export const SEARCH_LIMITS = {
 /** Mirrors `muelle_config::MenuBarIcon`. */
 export type MenuBarIcon = "ring" | "windows" | "macos" | "custom";
 export type MenuBarInk = "auto" | "light" | "dark";
-export type WinKeyMode = "customStart" | "search" | "windows";
+export type WinKeyMode = "customStart" | "launchpad" | "search" | "windows";
+export const DEFAULT_WIN_MENU = { columns: 6, rows: 4, corners: 28, opacity: 54 };
+export const previewStart = () => invoke<boolean>("preview_start");
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
@@ -161,6 +163,7 @@ export interface Config {
   dockDisabledDisplays?: string[];
   menuBarDisabledDisplays?: string[];
   winKeyMode?: WinKeyMode;
+  winMenu?: typeof DEFAULT_WIN_MENU;
   winMenuMonitor?: SearchMonitor;
   dockApps?: DockApps;
   dockEdgeGap: number;

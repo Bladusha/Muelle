@@ -43,6 +43,7 @@ pub enum Slot {
     App(usize),
     Page(usize),
     User,
+    Settings,
     Power,
 }
 
@@ -235,6 +236,77 @@ pub fn screen(
         Slot::Power,
         area(width - 32.0 - FOOTER, footer, FOOTER, FOOTER),
     ));
+    screen
+}
+
+/// Compact Start. Pinned and all apps have separate pages, with constant
+/// navigation slots so the target stays under the pointer when paging.
+pub fn start_screen(width: f32, height: f32, pinned: usize, apps: usize, page: usize) -> Screen {
+    let area = |left, top, width, height| Area {
+        left,
+        top,
+        width,
+        height,
+    };
+    let mut screen = Screen::default();
+    let columns = (((width - 40.0) / 102.0).round() as usize).max(1);
+    let rows = (((height - 184.0) / 88.0) as usize).max(1);
+    let capacity = columns * rows;
+    let pin_pages = pinned.div_ceil(capacity);
+    screen.pages = (pin_pages + apps.div_ceil(capacity)).max(1);
+    let page = page.min(screen.pages - 1);
+    let home = page < pin_pages;
+    let (heading, count, offset) = if home {
+        (Heading::Pinned, pinned, page * capacity)
+    } else {
+        (Heading::AllApps, apps, (page - pin_pages) * capacity)
+    };
+    screen
+        .cells
+        .push((Slot::Search, area(20.0, 18.0, width - 40.0, 42.0)));
+    screen
+        .headings
+        .push((heading, area(30.0, 70.0, width - 200.0, 32.0)));
+    if pinned > 0 && apps > 0 {
+        let target = if home { pin_pages } else { 0 };
+        screen
+            .cells
+            .push((Slot::Page(target), area(width - 174.0, 70.0, 150.0, 32.0)));
+    }
+    let cell = (width - 40.0) / columns as f32;
+    for i in 0..count.saturating_sub(offset).min(capacity) {
+        let slot = if home {
+            Slot::Pinned(offset + i)
+        } else {
+            Slot::App(offset + i)
+        };
+        let x = 20.0 + (i % columns) as f32 * cell;
+        let y = 110.0 + (i / columns) as f32 * 88.0;
+        screen.cells.push((slot, area(x, y, cell, 88.0)));
+    }
+    let y = height - 56.0;
+    screen.cells.push((
+        Slot::User,
+        area(22.0, y, (width / 2.0 - 108.0).max(44.0), 44.0),
+    ));
+    if page > 0 {
+        screen.cells.push((
+            Slot::Page(page - 1),
+            area(width / 2.0 - 82.0, y + 4.0, 36.0, 36.0),
+        ));
+    }
+    if page + 1 < screen.pages {
+        screen.cells.push((
+            Slot::Page(page + 1),
+            area(width / 2.0 + 46.0, y + 4.0, 36.0, 36.0),
+        ));
+    }
+    screen
+        .cells
+        .push((Slot::Settings, area(width - 110.0, y, 44.0, 44.0)));
+    screen
+        .cells
+        .push((Slot::Power, area(width - 58.0, y, 44.0, 44.0)));
     screen
 }
 
@@ -555,5 +627,43 @@ mod tests {
             .collect();
         assert_eq!(names, ["A", "B"]);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn compact_pages_reach_every_item_and_fit_the_window() {
+        for (width, height) in [
+            (448.0, 448.0),
+            (652.0, 536.0),
+            (856.0, 712.0),
+            (510.0, 390.0),
+        ] {
+            let mut shown = vec![];
+            for page in 0..start_screen(width, height, 29, 352, 0).pages {
+                let screen = start_screen(width, height, 29, 352, page);
+                for &(slot, a) in &screen.cells {
+                    assert!(a.left >= 0. && a.top >= 0.);
+                    assert!(a.left + a.width <= width && a.top + a.height <= height);
+                    assert_eq!(
+                        screen.at(a.left + a.width / 2., a.top + a.height / 2.),
+                        Some(slot)
+                    );
+                    if matches!(slot, Slot::Pinned(_) | Slot::App(_)) {
+                        shown.push(slot);
+                    }
+                }
+            }
+            assert_eq!(
+                shown,
+                (0..29)
+                    .map(Slot::Pinned)
+                    .chain((0..352).map(Slot::App))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }

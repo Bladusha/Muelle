@@ -187,6 +187,9 @@ fn main() -> Result<()> {
             ]);
         }
     }
+    // Row zero is the dock's compact two-edge field. The other rows
+    // remain the original full 2D fixture for the dispersion check.
+    field[..W as usize].fill([37.0, 91.0, 0.0, 0.0]);
     let source = texture(
         &device,
         DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -250,7 +253,7 @@ fn main() -> Result<()> {
         MaxDepth: 1.0,
         ..Default::default()
     };
-    let render = |bend: f32, spec: f32| -> Result<([u8; 4], [u8; 4])> {
+    let render = |bend: f32, spec: f32, flags: u32| -> Result<[[u8; 4]; 3]> {
         let params = Lens {
             origin: [0.0; 4],
             valid: [0.0, 0.0, W as f32, H as f32],
@@ -258,7 +261,7 @@ fn main() -> Result<()> {
             control: [8.0, bend, spec, 1.0],
             capture: [W as f32, H as f32],
             radius: 0.0,
-            flags: 3,
+            flags,
         };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
@@ -288,10 +291,13 @@ fn main() -> Result<()> {
                     .add(y * mapped.RowPitch as usize + 4 * x)
                     .cast::<[u8; 4]>()
             };
-            let inside = sample(80, 37);
-            let outside = sample(80, 64);
+            let samples = if flags & 8 == 0 {
+                [sample(80, 37), sample(80, 64), sample(80, 90)]
+            } else {
+                [sample(37, 50), sample(64, 50), sample(90, 50)]
+            };
             ctx.Unmap(&staging, 0);
-            Ok((inside, outside))
+            Ok(samples)
         }
     };
     for (bend, spec, expected) in [
@@ -299,7 +305,7 @@ fn main() -> Result<()> {
         (6.0, 0.0, [86, 160, 209, 255]),
         (6.0, 2.0, [88, 160, 205, 255]),
     ] {
-        let (inside, outside) = render(bend, spec)?;
+        let [inside, outside, _] = render(bend, spec, 3)?;
         println!(
             "bend={bend:.0}, spectrum={spec:.0}: {:?}; outside {:?}",
             inside, outside
@@ -311,6 +317,19 @@ fn main() -> Result<()> {
                 "measured pixels don't match shader target: {inside:?} vs {expected:?}; cap outside sample {outside:?}"
             );
         }
+    }
+    for (flags, points) in [
+        (6, [(80, 42), (80, 64), (80, 85)]),
+        (14, [(42, 50), (64, 50), (85, 50)]),
+    ] {
+        let samples = render(6.0, 0.0, flags)?;
+        for (pixel, (x, y)) in samples.into_iter().zip(points) {
+            let expected = input[(y * W + x) as usize];
+            if pixel.iter().zip(expected).any(|(&a, b)| a.abs_diff(b) > 1) {
+                bail!("contour {flags}: got {pixel:?}, expected {expected:?}");
+            }
+        }
+        println!("dual-edge flags={flags}: {samples:?}");
     }
     println!("SYNTHETIC_LENS_RGB_GPU_VERIFIED");
     Ok(())

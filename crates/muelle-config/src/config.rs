@@ -81,7 +81,7 @@ pub struct Config {
     pub dock_position_by_display: std::collections::BTreeMap<String, DockPosition>,
     /// Optional per-display resting icon size overrides (24..=96).
     pub dock_icon_size_by_display: std::collections::BTreeMap<String, u32>,
-    /// Optional per-display magnified icon size overrides (32..=128).
+    /// Optional per-display magnified icon size overrides (24..=160).
     pub dock_magnified_size_by_display: std::collections::BTreeMap<String, u32>,
     /// Optional per-display dock content mode (all, pinned+display, or only running apps on that display).
     pub dock_content_by_display: std::collections::BTreeMap<String, DockDisplayContent>,
@@ -104,6 +104,7 @@ pub struct Config {
     pub menu_bar_disabled_displays: Vec<String>,
     /// What happens on a solo Win key tap or Dock Start icon click.
     pub win_key_mode: WinKeyMode,
+    pub win_menu: crate::WinMenu,
     /// Which monitor opens the custom Win menu.
     pub win_menu_monitor: SearchMonitor,
     /// Which running windows each dock displays; pins remain available everywhere.
@@ -494,6 +495,7 @@ impl Config {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
+        self.win_menu.sanitize();
         self.glass = self.glass.sanitized();
         self.dock_wave_strength = self.dock_wave_strength.clamp(0, 150);
         self.dock_wave_spread = self.dock_wave_spread.clamp(50, 180);
@@ -515,7 +517,7 @@ impl Config {
         self.dock_magnified_size_by_display = self
             .dock_magnified_size_by_display
             .into_iter()
-            .map(|(k, v)| (k, v.clamp(32, 128)))
+            .map(|(k, v)| (k, v.clamp(ICON_SIZE_RANGE.0, MAX_MAGNIFIED_SIZE)))
             .collect();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
@@ -575,6 +577,7 @@ impl Default for Config {
             dock_disabled_displays: Vec::new(),
             menu_bar_disabled_displays: Vec::new(),
             win_key_mode: WinKeyMode::CustomStart,
+            win_menu: crate::WinMenu::default(),
             win_menu_monitor: SearchMonitor::Mouse,
             dock_apps: DockApps::All,
             dock_edge_gap: 8,

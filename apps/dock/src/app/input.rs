@@ -139,7 +139,7 @@ impl App {
             return Ok(());
         };
 
-        // Keep the active-area boundary aligned with the glass-led motion.
+        // Use the same progress as the rendered icon and plate.
         let (cap, _) = wave.hover_amounts(self.amount.value);
         let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * cap;
         let (along, across) = stage.to_dock(point);

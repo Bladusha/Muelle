@@ -82,8 +82,8 @@ impl Lens {
         let lens = settings.lens.sanitized();
         let clean = clear && lens.enabled;
         let thin = 255.0 * fresnel(0.115) * border_gain;
-        let bright = 255.0 * fresnel(0.31) * specular_gain * (0.8 + 0.2 * sheen);
-        let soft = 255.0 * fresnel(0.56) * specular_gain * (0.8 + 0.2 * sheen);
+        let bright = 255.0 * fresnel(0.31) * specular_gain * sheen;
+        let soft = 255.0 * fresnel(0.56) * specular_gain * sheen;
         let gradient = if settings.border_specular {
             [1.0, 0.31, 0.16, 0.51]
         } else {
@@ -149,14 +149,8 @@ impl Lens {
         self.crease[0].A > 0
     }
 
-    // Width remains adjustable, but as a thin line plus an inner shoulder,
-    // not as a solid white slab painted over the silhouette.
-    pub(super) fn rim_dips(width: f32) -> f32 {
-        0.46 + 0.16 * width
-    }
-
     pub(super) fn inset_dips(width: f32) -> [f32; 2] {
-        [1.15 + 0.5 * width, 0.83 + width * 0.25]
+        [width + 1.15, width + 0.35]
     }
 }
 
@@ -164,6 +158,18 @@ impl Lens {
 mod tests {
     use super::*;
     use muelle_config::LensStyle;
+
+    #[test]
+    fn zero_sheen_removes_the_bevel_without_losing_the_rim() {
+        let settings = GlassStyle {
+            sheen: 0,
+            ..Default::default()
+        };
+        let lens = Lens::new(false, Glass::Blurred, &settings);
+        assert!(lens.rim[0] > 0);
+        assert!(!lens.has_sheen());
+        assert!(lens.shoulder.iter().all(|c| c.A == 0));
+    }
 
     #[test]
     fn lens_accents_are_independent_and_do_not_change_user_tint() {

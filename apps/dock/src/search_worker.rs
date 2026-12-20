@@ -20,6 +20,7 @@ fn encode_mode(mode: WinKeyMode) -> u8 {
         WinKeyMode::CustomStart => 0,
         WinKeyMode::Search => 1,
         WinKeyMode::Windows => 2,
+        WinKeyMode::Launchpad => 3,
     }
 }
 
@@ -27,6 +28,7 @@ fn decode_mode(value: u8) -> WinKeyMode {
     match value {
         1 => WinKeyMode::Search,
         2 => WinKeyMode::Windows,
+        3 => WinKeyMode::Launchpad,
         _ => WinKeyMode::CustomStart,
     }
 }
@@ -81,23 +83,19 @@ pub fn open() {
 }
 
 /// Dock Start button click: opens our glass Win menu, Muelle Search, or Windows Start.
-pub fn open_start() {
+pub fn open_start(anchor: Option<launcher::StartAnchor>) {
     match decode_mode(WIN_KEY_MODE.load(Ordering::Relaxed)) {
-        WinKeyMode::CustomStart => {
-            if search_link::show_start() {
-                return;
+        WinKeyMode::CustomStart | WinKeyMode::Search => {
+            if !search_link::show_start() {
+                start();
+                launcher::open_start_menu();
             }
-            start();
-            launcher::open_start_menu();
         }
-        WinKeyMode::Search => {
-            if search_link::show() {
-                return;
-            }
-            start();
-            launcher::open_start_menu();
-        }
-        WinKeyMode::Windows => launcher::open_start_menu(),
+        WinKeyMode::Launchpad => open_launchpad(),
+        WinKeyMode::Windows => match anchor {
+            Some(anchor) => launcher::open_start_menu_from(anchor),
+            None => launcher::open_start_menu(),
+        },
     }
 }
 

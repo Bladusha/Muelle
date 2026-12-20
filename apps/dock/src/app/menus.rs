@@ -45,8 +45,7 @@ pub(super) fn run_outside(outside: Outside) {
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
         Outside::OpenStart(anchor) => {
-            let _ = anchor;
-            crate::search_worker::open_start();
+            crate::search_worker::open_start(anchor);
         }
         Outside::OpenLaunchpad => crate::search_worker::open_launchpad(),
         Outside::Activate(windows) => launcher::activate(&windows),
@@ -306,7 +305,7 @@ impl App {
     /// as the Windows key does then; otherwise Windows' Start, beside the
     /// icon at `anchor` when there is one.
     pub(super) fn open_start(&self, anchor: Option<launcher::StartAnchor>) -> Outside {
-        if self.config.search.launchpad() {
+        if self.config.win_key_mode == muelle_config::WinKeyMode::Launchpad {
             Outside::OpenLaunchpad
         } else {
             Outside::OpenStart(anchor)
@@ -398,7 +397,9 @@ impl App {
     /// with the pointer, while Settings asks for that. Launchpad's own claim
     /// on the key (Settings → Search) comes first; off, the key is Windows'.
     pub(super) fn watch_win_key(&mut self) {
-        if !self.config.start_on_pointer_display || self.config.search.launchpad() {
+        if !self.config.start_on_pointer_display
+            || self.config.win_key_mode != muelle_config::WinKeyMode::Windows
+        {
             self.win_key = None;
         } else if self.win_key.is_none() {
             self.win_key = muelle_shell::winkey::WinKey::watch(self.input, super::START_FROM_KEY);

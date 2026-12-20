@@ -129,6 +129,7 @@ impl App {
     pub(super) fn open_launch(&mut self, width: f32, height: f32) {
         self.read_start();
         self.launch = Some(Launch {
+            compact: self.start_mode,
             width,
             height,
             pinned: Vec::new(),
@@ -181,7 +182,7 @@ impl App {
     /// Reads the icons of the launcher's first page before it is first opened,
     /// so that page does not pop in one by one. The rest are read on opening.
     pub(super) fn preload_icons(&mut self) {
-        if !self.config.launchpad() {
+        if !self.uses_grid() {
             return;
         }
         for key in self.first_page_icons() {
@@ -195,7 +196,7 @@ impl App {
     /// reads again.
     pub(super) fn forget_launcher_icons(&mut self) {
         self.launch = None;
-        let kept = if self.config.launchpad() {
+        let kept = if self.uses_grid() {
             self.first_page_icons()
         } else {
             Vec::new()
@@ -251,6 +252,7 @@ impl App {
             return;
         };
         launch.pinned = pinned;
+        launch.page = launch.page.min(launch.screen().pages.saturating_sub(1));
         // The few recommended files first, so they are not kept waiting.
         let wanted: Vec<String> = launch
             .recommended
@@ -305,6 +307,32 @@ impl App {
         {
             return Some(Action::Redraw);
         }
+        if let Some(launch) = &mut self.launch
+            && let Some(popup) = &mut launch.popup
+        {
+            let count = popup.items.len();
+            match key {
+                VK_UP | VK_DOWN if count > 0 => {
+                    let next = match (popup.hovered, key) {
+                        (Some(i), VK_UP) => (i + count - 1) % count,
+                        (Some(i), _) => (i + 1) % count,
+                        (None, VK_UP) => count - 1,
+                        _ => 0,
+                    };
+                    popup.hovered = Some(next);
+                    launch.confirming = None;
+                    return Some(Action::Redraw);
+                }
+                VK_RETURN => {
+                    let Some(i) = popup.hovered else {
+                        return Some(Action::None);
+                    };
+                    let row = popup.row(i, launch.width, launch.height);
+                    return self.popup_clicked(row.left + 1.0, row.top + 1.0);
+                }
+                _ => return Some(Action::None),
+            }
+        }
         if !self.on_grid() {
             return None;
         }
@@ -316,6 +344,11 @@ impl App {
             VK_DOWN => (0, 1),
             VK_PRIOR | VK_NEXT => {
                 launch.turn(if key == VK_NEXT { 1 } else { -1 });
+                return Some(Action::Redraw);
+            }
+            VK_ESCAPE if launch.compact && launch.page > 0 => {
+                launch.page = 0;
+                launch.selected = None;
                 return Some(Action::Redraw);
             }
             VK_ESCAPE => return Some(Action::Hide),
@@ -381,6 +414,7 @@ impl App {
                 launch.selected = None;
                 Action::Redraw
             }
+            Some(Slot::Settings) => Action::OpenSettings,
             Some(Slot::User) => Action::Open("ms-settings:yourinfo".into()),
             Some(Slot::Power) => {
                 launch.confirming = None;
@@ -400,6 +434,7 @@ impl App {
             }
             Some(slot) => self.open_slot(slot),
             // As in Launchpad, a click on the background closes it.
+            None if launch.compact => Action::None,
             None => Action::Hide,
         }
     }
@@ -445,7 +480,7 @@ impl App {
             .at(x, y)
             .filter(|slot| matches!(slot, Slot::Pinned(_) | Slot::App(_)));
         launch.hold = on_app
-            .filter(|_| found.is_some() && self.field.is_empty())
+            .filter(|_| !launch.compact && found.is_some() && self.field.is_empty())
             .map(|slot| (slot, Held::Open));
         launch.popup = found.map(|items| Popup {
             items,

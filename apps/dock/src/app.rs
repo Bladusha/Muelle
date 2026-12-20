@@ -678,6 +678,7 @@ struct StageKey {
     max_scale: f32,
     magnify_range: u32,
     focused_magnification: bool,
+    start_icon_style: muelle_config::StartIconStyle,
     indicators: bool,
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,

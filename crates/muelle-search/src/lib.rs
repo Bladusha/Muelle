@@ -27,7 +27,6 @@ mod strings;
 mod surface;
 pub mod textfield;
 mod uninstall;
-mod winkey;
 
 pub use app::run;
 

@@ -28,9 +28,15 @@ float4 edge_at(float2 p) {
         const int along = int(vertical ? p.y : p.x);
         const float4 contour = EdgeField.Load(int3(along, 0, 0));
         const float across = vertical ? p.x : p.y;
-        const float normal_across = vertical ? contour.y : contour.z;
-        const float d = -(across - contour.x) * normal_across;
-        return float4(d, contour.yz, contour.w * saturate(0.5 + d));
+        if (contour.y <= contour.x) return 0.0;
+        // The contour texture packs both edges and their slopes in screen
+        // coordinates. Use the nearer tangent, including the stationary lip.
+        const float2 inv = rsqrt(1.0 + contour.zw * contour.zw);
+        const float2 distances = float2(across - contour.x, contour.y - across) * inv;
+        const float d = min(distances.x, distances.y);
+        const float2 normal = distances.x < distances.y
+            ? float2(contour.z, -1.0) * inv.x : float2(-contour.w, 1.0) * inv.y;
+        return float4(d, vertical ? normal.yx : normal, saturate(0.5 + d));
     }
     float2 z = p - RoundRect.xy;
     float2 s = sign(z + 1e-10);

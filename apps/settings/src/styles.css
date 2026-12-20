@@ -73,7 +73,7 @@ input:focus-visible {
 
 .window {
   display: grid;
-  grid-template-columns: 200px 1fr;
+  grid-template-columns: 205px minmax(0, 1fr);
   /* One row exactly as tall as the window, so the content scrolls inside it
      instead of growing past the bottom edge. */
   grid-template-rows: minmax(0, 1fr);
@@ -187,8 +187,8 @@ input:focus-visible {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
-  border-radius: 7px;
+  padding: 8px 9px;
+  border-radius: 9px;
   text-align: start;
 }
 
@@ -216,8 +216,8 @@ input:focus-visible {
 }
 
 .card-title {
-  margin: 0 0 6px 4px;
-  font-size: 12px;
+  margin: 0 0 8px 4px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-dim);
 }
@@ -236,8 +236,9 @@ input:focus-visible {
 }
 
 .content-title {
-  padding: 16px var(--gutter) 10px;
-  font-size: 15px;
+  padding: 18px var(--gutter) 14px;
+  font-size: 20px;
+  letter-spacing: -0.4px;
   font-weight: 600;
 }
 
@@ -372,8 +373,8 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 44px;
-  padding: 8px 14px;
+  min-height: 48px;
+  padding: 10px 16px;
 }
 
 .row-icon { display: flex; flex: none; color: var(--text-dim); }
@@ -624,7 +625,7 @@ input:focus-visible {
 
 .slider-value {
   flex: none;
-  min-width: 42px;
+  min-width: 54px;
   text-align: right;
   font-size: 12px;
   font-weight: 500;
@@ -1126,3 +1127,24 @@ input:focus-visible {
 input.tint-swatch { background: conic-gradient(#ff375f, #ff9f0a, #30d158, #0a84ff, #bf5af2, #ff375f); }
 input.tint-swatch::-webkit-color-swatch-wrapper { padding: 0; }
 input.tint-swatch::-webkit-color-swatch { border: 0; opacity: 0; }
+
+.loading-screen {
+  display: grid;
+  place-content: center;
+  height: 100%;
+  background: var(--content);
+  text-align: center;
+}
+
+.nav-item:has(#tile-appearance), .nav-item:has(#tile-windows) { margin-top: 12px; }
+.row-control:has(.lens-picker) { display: flex; flex-wrap: wrap; gap: 8px; }
+.row-control:has(.lens-picker) select { flex: 1; }
+.row-stacked .segmented { display: flex; flex-wrap: wrap; }
+.row-stacked .segment { flex: 1; }
+.row:has(.slider input:disabled) .row-text { opacity: 0.6; }
+.card-group + .card-group { margin-top: 22px; }
+@media (max-height: 570px) {
+  .nav-item { padding-block: 5px; }
+  .sidebar-footer { padding-top: 6px; }
+  .sidebar-footer .project-link { display: none; }
+}

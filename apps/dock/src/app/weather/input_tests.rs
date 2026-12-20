@@ -90,6 +90,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             max_scale: 1.6,
             magnify_range: 30,
             focused_magnification: false,
+            start_icon_style: Default::default(),
             indicators: false,
             widgets: vec![muelle_config::DockWidget::Weather],
             weather_compact: false,
